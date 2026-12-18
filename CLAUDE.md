@@ -1,6 +1,6 @@
-# mod
+# baton
 
-A Claude Code plugin that lets Claude Code hand tasks to local agents (Pi, on the same machine, using cortex's models) and read their results. Brief and result pass locally on the same machine; hall mirrors them. It is built like roster (`~/Documents/Projects/roster`) and installed on the devices that run Claude Code. The design lives in the AI-server project: `docs/coordination.md`.
+baton is a Claude Code plugin that lets Claude Code hand tasks to local agents (Pi, on the same machine, using cortex's models) and read their results. Brief and result pass locally on the same machine; hall mirrors them. It is built like roster (`~/Documents/Projects/roster`) and installed on the devices that run Claude Code. The design lives in the AI-server project: `docs/coordination.md`.
 
 ## Working here
 
