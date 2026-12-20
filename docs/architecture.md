@@ -1,0 +1,50 @@
+# Architecture
+
+baton makes a Pi run a native Claude Code subagent. It registers the agent type `baton:pi`. When Claude Code's model starts one with the Agent tool, baton answers that agent's model step itself (`turn.step` with no `next`). It runs Pi in rpc mode and follows it, then hands back a report as the step's text. No Claude request is made for the agent. To Claude Code it is an ordinary background subagent: a row in the tasks list, Enter to open it, a completion notice with the result.
+
+## Parts
+
+| File | Does |
+|---|---|
+| `hooks/core.ts` | Pure logic: brief parsing (`Checks:`), the label on the brief, the rpc record splitter, progress notes, dialog handling (decline "Goes live", turn others into questions), the progress-label matcher, the report text, harness counters. |
+| `hooks/snapshot.ts` | Git snapshot of the working tree, untracked files included, built in a throwaway index. Diff since the snapshot, and revert to it. Pure: the caller passes git and remove. |
+| `hooks/register.ts` | The hooks and all I/O: agent and tool registration, one-at-a-time spawn check, the `turn.step` driver, the revert tool, the progress-label refusal, session end. |
+
+## A handoff
+
+1. The model calls Agent with `subagent_type: "baton:pi"`, the brief as `prompt`, `run_in_background: true`.
+2. `agent.spawn`: refused while another handoff is running or waiting on a question. A resume of that same agent passes.
+3. First step: baton takes the snapshot (`refs/baton/<task>`), opens `~/.local/bin/pi --mode rpc --model cortex/local/main --name "baton: <description>"` in the project with `BATON_TASK=<task>`, sends `get_state` and then the labelled brief as `prompt`.
+4. Following Pi:
+   - each tool start, tool failure, compaction, retry or notify becomes a notice in the agent's transcript (shown with ctrl+o);
+   - a thinking chunk every 30 s at most keeps the step's stream alive;
+   - a "Goes live" confirm is answered `confirmed: false`;
+   - any other dialog ends the step as a question, with Pi kept alive.
+5. `agent_settled`: baton asks Pi for `get_last_assistant_text` and `get_session_stats`, closes Pi's stdin (a kill follows 5 s later), runs the brief's checks with `/bin/sh -c` in the project (10 min each), diffs against the snapshot and writes the report.
+6. The engine delivers the report to main as the agent's result (`<task-notification>`).
+
+A later turn of the same agent comes from a line typed in its view, or a SendMessage to it. If Pi is waiting on a question, that turn answers the question. Otherwise it is a follow-up prompt: baton reopens Pi with `--session <file>`, and the diff stays cumulative from the first snapshot.
+
+| Outcome | How baton knows | Report |
+|---|---|---|
+| done | `agent_settled`, not aborted | answer, diff, checks |
+| stopped | the step's signal aborted (x on the row) | diff so far, no checks |
+| interrupted | Pi exited before settling; a read failed without an abort (a baton reload); Pi aborted on its own | never says done |
+| question | an input, select, editor or other confirm dialog | the question and how to answer |
+
+## Where data lives
+
+| Data | Place |
+|---|---|
+| Handoff records | `~/.claude/baton/<task>/`: `brief.md`, `state.json` (what survives a reload), `result.md`, `diff.patch`. The task id is the agent id. |
+| Snapshot | `refs/baton/<task>` in the project's repository |
+| Pi's session and harness log | Pi's own session folder. The path is in the report; counters come from `<session>/harness.jsonl`. |
+
+## Features
+- Native subagent row, view, completion notice and cancel. One handoff at a time.
+- Brief labelled as a request from r1ckrck's Claude Code session; report labelled as data.
+- Report: status, Pi's answer, diff against the snapshot (cut at 12 k chars, full patch on disk), the brief's checks with output, duration, model, tokens, harness counters, notes, session path.
+- Revert tool `mcp__baton__revert {task}`. It refuses while the handoff runs, or if HEAD moved.
+- Pi's questions go to Claude Code as data; the reply goes back into Pi's dialog.
+- Claude Code's Haiku progress label for a baton agent is refused, and the report counts the refusals.
+- hall: Pi's own roster-pi card in rpc mode. Mirroring brief and result waits on hall and roster (`docs/status.md`).

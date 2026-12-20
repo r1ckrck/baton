@@ -1,3 +1,5 @@
 node_modules/
 .claude/settings.local.json
 .claude/live/
+.claude-plugin/types/
+tests/e2e/main-mod/.claude-plugin/types/
