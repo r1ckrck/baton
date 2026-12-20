@@ -1,6 +1,6 @@
 {
   "name": "baton",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Claude Code hands a task to a local Pi agent as a native subagent, and gets back its answer, diff and checks as data.",
   "author": { "name": "r1ckrck" },
   "license": "GPL-3.0-only",
