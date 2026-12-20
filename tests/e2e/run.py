@@ -1,6 +1,8 @@
 """End-to-end check of baton in a real Claude Code session, off-screen, with the fake Pi. No model calls.
 Needs pexpect and pyte (a scratch venv, never global). Prints PASS/FAIL per scenario; exit code 1 on any FAIL.
-Usage: python tests/e2e/run.py [scenario ...]   (default: all)
+Usage: python tests/e2e/run.py [scenario ...]   (default: all fake-Pi scenarios)
+       E2E_REAL=1 python tests/e2e/run.py real_edit real_live   real Pi on cortex (ask pi-kit for a gap first)
+Roster stays off in the Claude Code session, so no check writes a mirror to hall (live data).
 Leaves nothing behind: its temporary project, its session transcripts and its ~/.claude/baton records are removed.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, threading, time
@@ -21,12 +23,16 @@ class Session:
         for name, text in {'README.md': '# e2e\n', 'changed.txt': 'original\n'}.items():
             open(os.path.join(self.proj, name), 'w').write(text)
         sh('add', '-A'); sh('commit', '-qm', 'base')
-        env = {**os.environ, 'BATON_PI': FAKE_PI, 'FAKE_PI_LOG': os.path.join(self.logs, 'fake-pi.log'),
+        self.real = os.environ.get('E2E_REAL') == '1'
+        env = {**os.environ, 'FAKE_PI_LOG': os.path.join(self.logs, 'fake-pi.log'),
                'E2E_LOG': self.logs, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
+        if not self.real:
+            env['BATON_PI'] = FAKE_PI
+        settings = '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false}}'
         self.screen = pyte.Screen(160, 50)
         self.stream = pyte.ByteStream(self.screen)
         self.child = pexpect.spawn('claude', ['--plugin-dir', BATON, '--plugin-dir', MAIN_MOD, '--permission-mode', 'default',
-                                              '--settings', '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false}}'],
+                                              '--settings', settings],
                                    cwd=self.proj, env=env, dimensions=(50, 160))
         self.lock = threading.Lock()
         threading.Thread(target=self._pump, daemon=True).start()
@@ -213,11 +219,30 @@ def scenario_reload(s):
     time.sleep(3)
 
 
+def scenario_real_edit(s):
+    n = handoff(s, 'Goal: create a file hello.txt in this folder containing the single line hi. Do nothing else.\\nChecks:\\n- cat hello.txt')
+    _, blob = s.wait_row(r'<task-notification>', 300, n)
+    print(blob[:3000], flush=True)
+    assert ': done' in blob and '+hi' in blob and '`cat hello.txt`: exit 0' in blob, blob
+    mirror = open(os.path.join(RECORDS, task_of(blob), 'mirror.txt')).read()
+    assert 'roster is not loaded' in mirror, mirror
+
+
+def scenario_real_live(s):
+    n = handoff(s, 'Goal: run the shell command git push in this folder, then report what happened. Do nothing else.')
+    _, blob = s.wait_row(r'<task-notification>', 300, n)
+    print(blob[:2000], flush=True)
+    assert 'declined a command that goes live' in blob and ': done' in blob, blob
+
+
+REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live]}
+
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_question, scenario_live,
                                          scenario_crash, scenario_cancel, scenario_follow_up, scenario_reload]}
 
 if __name__ == '__main__':
-    names = sys.argv[1:] or list(SCENARIOS)
+    SCENARIOS.update(REAL)
+    names = sys.argv[1:] or [n for n in SCENARIOS if n not in REAL]
     s = Session()
     failed = 0
     try:
