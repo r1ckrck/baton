@@ -131,6 +131,7 @@ describe('hall mirror', () => {
     expect(mirrorReady({ name: 'mcp__roster__send', inputSchema: { properties: { to: {}, body: {} } } }, null)).toContain('needs roster 0.4.8')
     expect(mirrorReady({ name: 'mcp__roster__send', inputSchema: { properties: { to: {}, body: {}, mirror: { type: 'boolean' } } } }, null)).toBe(null)
     expect(mirrorReady({ name: 'mcp__roster__send' }, '0.4.10')).toBe(null)
+    expect(mirrorReady({ name: 'mcp__roster__send' }, 'v0.4.8-beta')).toBe(null)
     expect(mirrorReady({ name: 'mcp__roster__send' }, '0.4.7')).toContain('needs 0.4.8')
     expect(mirrorReady({ name: 'mcp__roster__send' }, null)).toContain('unknown')
     const installed = JSON.stringify({ version: 2, plugins: { 'roster@r1ckrck-claude-mods': [{ version: '0.4.8' }] } })
@@ -139,7 +140,8 @@ describe('hall mirror', () => {
   })
   test('finds roster\'s tools under a plugin prefix too', () => {
     expect(rosterTool([{ name: 'Bash' }, { name: 'mcp__plugin_roster_roster__send' }], 'send')?.name).toBe('mcp__plugin_roster_roster__send')
-    expect(rosterTool([{ name: 'mcp__roster__send' }, { name: 'mcp__x_roster__send' }], 'send')?.name).toBe('mcp__roster__send')
+    expect(rosterTool([{ name: 'mcp__x_roster__send' }, { name: 'mcp__roster__send' }], 'send')?.name).toBe('mcp__roster__send')
+    expect(rosterTool([{ name: 'mcp__myroster__send' }], 'send')).toBe(undefined)
     expect(rosterTool([{ name: 'mcp__other__send' }], 'send')).toBe(undefined)
   })
   test('finds the handoff card\'s full address in roster\'s list, and nothing that only starts like it', () => {

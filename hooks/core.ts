@@ -25,8 +25,9 @@ export function mirrorReady(send: { name: string; inputSchema?: Record<string, u
 }
 
 export function versionAtLeast(v: string, min: string): boolean {
-  const a = v.split('.').map(Number)
-  const b = min.split('.').map(Number)
+  const parts = (x: string) => (x.match(/\d+/g) ?? []).slice(0, 3).map(Number)
+  const a = parts(v)
+  const b = parts(min)
   for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
   return true
 }
@@ -43,7 +44,7 @@ export function installedVersion(json: string, plugin: string): string | null {
 
 /** roster's send tool in the session's tool list, by pattern: a plugin's MCP tool name can carry a prefix. */
 export function rosterTool<T extends { name: string }>(tools: readonly T[], verb: 'send' | 'list'): T | undefined {
-  return tools.find((t) => t.name === `mcp__roster__${verb}`) ?? tools.find((t) => /roster/i.test(t.name) && t.name.endsWith(`__${verb}`))
+  return tools.find((t) => new RegExp(`^mcp__(plugin_)?roster(_roster)?__${verb}$`).test(t.name))
 }
 
 /** The full hall address of a card named `name`, from roster's list output (one card per line, address first). */

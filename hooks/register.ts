@@ -27,6 +27,9 @@ type Saved = {
   startedAt: number
   status: Status | 'running'
   mirrorBriefId: string | null
+  /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for Pi. */
+  userRows: number
+  lastReport: string | null
 }
 
 /** A handoff in this load of the module: the saved part plus the live Pi process. */
@@ -40,9 +43,6 @@ type Live = Saved & {
   notes: string[]
   labelsRefused: number
   runStart: number
-  /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for Pi. */
-  userRows: number
-  lastReport: string | null
 }
 
 type Outcome = { status: Status; why?: string }
@@ -68,7 +68,7 @@ async function save($: any, h: Live): Promise<void> {
   const saved: Saved = {
     task: h.task, agentId: h.agentId, cwd: h.cwd, description: h.description, snap: h.snap, snapError: h.snapError,
     checks: h.checks, texts: h.texts, briefSent: h.briefSent, session: h.session, startedAt: h.startedAt, status: h.status,
-    mirrorBriefId: h.mirrorBriefId,
+    mirrorBriefId: h.mirrorBriefId, userRows: h.userRows, lastReport: h.lastReport,
   }
   await $.fs.write(`${taskDir(h.task)}/state.json`, JSON.stringify(saved, null, 2) + '\n')
 }
@@ -110,6 +110,7 @@ async function finishWork($: any, h: Live, out: Outcome, answer: string | null, 
   await save($, h)
   const text = await report($, h, out, answer, stats)
   h.lastReport = text
+  await save($, h)
   await mirror($, h, text)
   return text
 }
@@ -286,9 +287,11 @@ async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
   const installed = await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`).catch(() => '')
   const notReady = mirrorReady(send as any, installedVersion(installed, 'roster'))
   if (notReady) return `skipped: ${notReady} (${tools.length} tools seen${tools.some((t) => /roster/i.test(t.name)) ? `: ${tools.filter((t) => /roster/i.test(t.name)).map((t) => t.name).join(', ')}` : ''})`
-  const listed = await $.tool.call({ tool: list?.name ?? 'mcp__roster__list' })
+  // Pi has ended by now, so its card is offline: list offline cards too, in this project only.
+  const project = (h.snap?.root ?? h.cwd).split('/').filter(Boolean).pop() ?? ''
+  const listed = await $.tool.call({ tool: list?.name ?? 'mcp__roster__list', online: false, project })
   const to = addressIn(String(listed.text ?? ''), piName(h.task))
-  if (!to) return `skipped: no hall card for ${piName(h.task)} yet`
+  if (!to) return `skipped: no hall card for ${piName(h.task)} in project ${project}`
   if (!h.mirrorBriefId) {
     const sent = await $.tool.call({ tool: send!.name, to, kind: 'handoff', mirror: true, body: mirrorBody(h.texts[0] ?? '') })
     h.mirrorBriefId = messageIdOf(String(sent.text ?? ''))
@@ -302,7 +305,7 @@ async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
 function newSaved(agentId: string, description: string, cwd: string, brief: string): Saved {
   return {
     task: agentId, agentId, cwd, description, snap: null, snapError: null, checks: parseChecks(brief), texts: [brief],
-    briefSent: false, session: null, startedAt: Date.now(), status: 'running', mirrorBriefId: null,
+    briefSent: false, session: null, startedAt: Date.now(), status: 'running', mirrorBriefId: null, userRows: 0, lastReport: null,
   }
 }
 
@@ -314,7 +317,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
     token: null, split: new JsonlSplitter(), pendingRead: null, question: null, settled: null, responses: new Map(), notes: [],
-    labelsRefused: 0, runStart: Date.now(), userRows: 0, lastReport: null,
+    labelsRefused: 0, runStart: Date.now(),
   }
   handoffs.set(agentId, h)
   if (!saved) {
@@ -331,7 +334,10 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   const lastUser = String(users.at(-1)?.text ?? '')
   const h = await handoffFor($, agentId, description, cwd, lastUser)
   // The engine starts a turn of its own (a nudge to report) with no new user line: report again, don't rerun Pi.
-  if (h.lastReport !== null && users.length <= h.userRows && !h.token) return h.lastReport
+  if (h.lastReport !== null && users.length <= h.userRows) {
+    if (slot?.agentId === agentId) slot = null
+    return h.lastReport
+  }
   h.userRows = users.length
   h.runStart = Date.now()
   h.notes = []
