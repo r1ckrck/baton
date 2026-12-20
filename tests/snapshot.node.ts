@@ -2,10 +2,22 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { diffSince, revert, take, type Io } from '../hooks/snapshot.ts'
+
+const remove = async (p: string) => (statSync(p).isDirectory() ? rmdirSync(p) : unlinkSync(p))
+
+function ioIn(cwd: string): Io {
+  return {
+    git: async (argv, opts) => {
+      const r = spawnSync('git', argv, { cwd, encoding: 'utf8', env: { ...process.env, ...opts?.env } })
+      return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
+    },
+    remove,
+  }
+}
 
 function repo(): { dir: string; io: Io; sh: (...a: string[]) => string } {
   const dir = mkdtempSync(join(tmpdir(), 'baton-snap-'))
@@ -18,14 +30,7 @@ function repo(): { dir: string; io: Io; sh: (...a: string[]) => string } {
   writeFileSync(join(dir, '.gitignore'), 'ignored/\n')
   sh('add', '-A')
   sh('commit', '-qm', 'base')
-  const io: Io = {
-    git: async (argv, opts) => {
-      const r = spawnSync('git', argv, { cwd: dir, encoding: 'utf8', env: { ...process.env, ...opts?.env } })
-      return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
-    },
-    remove: async (p) => unlinkSync(p),
-  }
-  return { dir, io, sh }
+  return { dir, io: ioIn(dir), sh }
 }
 
 test('the diff holds edits, deletions and untracked files made after the snapshot, and nothing ignored', async () => {
@@ -84,16 +89,31 @@ test('a repository with no commit yet still snapshots', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'baton-snap-'))
   execFileSync('git', ['init', '-q'], { cwd: dir })
   writeFileSync(join(dir, 'a.txt'), 'one\n')
-  const io: Io = {
-    git: async (argv, opts) => {
-      const r = spawnSync('git', argv, { cwd: dir, encoding: 'utf8', env: { ...process.env, ...opts?.env } })
-      return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
-    },
-    remove: async (p) => unlinkSync(p),
-  }
+  const io = ioIn(dir)
   const snap = await take(io, 't4')
   assert.equal(snap.head, null)
   writeFileSync(join(dir, 'b.txt'), 'two\n')
   assert.deepEqual((await diffSince(io, snap)).added, ['b.txt'])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('works from a subfolder of the repository, with odd file names, and removes the folders it emptied', async () => {
+  const { dir } = repo()
+  mkdirSync(join(dir, 'pkg', 'app'), { recursive: true })
+  writeFileSync(join(dir, 'pkg', 'app', 'keep.txt'), 'k\n')
+  const io = ioIn(join(dir, 'pkg', 'app'))
+  const snap = await take(io, 't5')
+  writeFileSync(join(dir, ' spaced name.txt'), 'x\n')
+  mkdirSync(join(dir, 'pkg', 'app', 'deep', 'er'), { recursive: true })
+  writeFileSync(join(dir, 'pkg', 'app', 'deep', 'er', 'f.txt'), 'y\n')
+  writeFileSync(join(dir, 'a.txt'), 'two\n')
+  const d = await diffSince(io, snap)
+  assert.deepEqual(d.added.sort(), [' spaced name.txt', 'pkg/app/deep/er/f.txt'])
+  const r = await revert(io, snap)
+  assert.equal(r.restored, 1)
+  assert.equal(existsSync(join(dir, ' spaced name.txt')), false)
+  assert.equal(existsSync(join(dir, 'pkg', 'app', 'deep')), false)
+  assert.equal(existsSync(join(dir, 'pkg', 'app', 'keep.txt')), true)
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n')
   rmSync(dir, { recursive: true, force: true })
 })

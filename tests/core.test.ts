@@ -11,6 +11,8 @@ describe('brief', () => {
     expect(parseChecks(brief)).toEqual(['npm test', 'npm run lint', 'node --test x.ts'])
     expect(parseChecks('## Checks\n\n- make check\n## Notes\n- not a check')).toEqual(['make check'])
     expect(parseChecks('Goal: no checks here')).toEqual([])
+    expect(parseChecks('**Checks:**\n1. npm test\n2) `npm run lint` (must pass)')).toEqual(['npm test', 'npm run lint'])
+    expect(parseChecks('Checks: make check\n- make lint')).toEqual(['make check', 'make lint'])
   })
   test('labels the brief as the requester\'s, with the handoff rules first', () => {
     const p = labelBrief('  Goal: x  ')
@@ -100,6 +102,10 @@ describe('report', () => {
     const t = renderReport({ ...base, status: 'question', question: 'Which file?', answer: null, checks: [] })
     expect(t).toContain("Pi's question:\nWhich file?")
     expect(t).toContain('Reply to this agent')
+  })
+  test('says when the patch was cut', () => {
+    const t = renderReport({ ...base, diff: { stat: 's', patch: 'p', patchFile: '/p', truncated: true } })
+    expect(t).toContain("patch cut at git's 4 MiB output limit")
   })
   test('says when there is no diff', () => {
     expect(renderReport({ ...base, diff: { unavailable: 'no snapshot: not a git repository' } })).toContain('Diff: no snapshot: not a git repository')

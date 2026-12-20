@@ -13,14 +13,14 @@ baton makes a Pi run a native Claude Code subagent. It registers the agent type 
 ## A handoff
 
 1. The model calls Agent with `subagent_type: "baton:pi"`, the brief as `prompt`, `run_in_background: true`.
-2. `agent.spawn`: refused while another handoff is running or waiting on a question. A resume of that same agent passes.
+2. `agent.spawn`: one slot, taken before the spawn goes on, so two calls in one message can't both pass. It is refused while another handoff is running or starting. A resume of that same agent passes. A handoff left waiting on a question is dropped (interrupted) when a new one starts.
 3. First step: baton takes the snapshot (`refs/baton/<task>`), opens `~/.local/bin/pi --mode rpc --model cortex/local/main --name "baton-<task>: <description>"` (the name is the Pi card's hall address, one per handoff) in the project with `BATON_TASK=<task>`, sends `get_state` and then the labelled brief as `prompt`.
 4. Following Pi:
    - each tool start, tool failure, compaction, retry or notify becomes a notice in the agent's transcript (shown with ctrl+o);
    - a thinking chunk every 30 s at most keeps the step's stream alive;
    - a "Goes live" confirm is answered `confirmed: false`;
    - any other dialog ends the step as a question, with Pi kept alive.
-5. `agent_settled`: baton asks Pi for `get_last_assistant_text` and `get_session_stats`, closes Pi's stdin (a kill follows 5 s later), runs the brief's checks with `/bin/sh -c` in the project (10 min each), diffs against the snapshot and writes the report.
+5. `agent_settled`: baton asks Pi for `get_last_assistant_text` and `get_session_stats`, closes Pi's stdin (a kill follows 5 s later), runs the brief's checks as main's own Bash calls (`$.agent.call`, so Claude Code's permission rules and dialogs apply; 10 min each), diffs against the snapshot and writes the report. A worker started at `session.start` does this work, so it also runs for a stopped step.
 6. The engine delivers the report to main as the agent's result (`<task-notification>`).
 
 A later turn of the same agent comes from a line typed in its view, or a SendMessage to it. If Pi is waiting on a question, that turn answers the question. Otherwise it is a follow-up prompt: baton reopens Pi with `--session <file>`, and the diff stays cumulative from the first snapshot.
@@ -29,8 +29,8 @@ A later turn of the same agent comes from a line typed in its view, or a SendMes
 |---|---|---|
 | done | `agent_settled`, not aborted | answer, diff, checks |
 | stopped | the step's signal aborted (x on the row) | diff so far, no checks |
-| interrupted | Pi exited before settling; a read failed without an abort (a baton reload); Pi aborted on its own | never says done |
-| question | an input, select, editor or other confirm dialog | the question and how to answer |
+| interrupted | Pi exited before settling; a read failed without an abort (a baton reload); Pi aborted on its own or refused the prompt; baton itself threw | never says done |
+| question | an input, select, editor or other confirm dialog with no timeout (one with a timeout Pi answers itself; it becomes a note) | the question and how to answer |
 
 ## Where data lives
 
@@ -44,7 +44,7 @@ A later turn of the same agent comes from a line typed in its view, or a SendMes
 - Native subagent row, view, completion notice and cancel. One handoff at a time.
 - Brief labelled as a request from r1ckrck's Claude Code session; report labelled as data.
 - Report: status, Pi's answer, diff against the snapshot (cut at 12 k chars, full patch on disk), the brief's checks with output, duration, model, tokens, harness counters, notes, session path.
-- Revert tool `mcp__baton__revert {task}`. It refuses while the handoff runs, or if HEAD moved.
+- Revert tool `mcp__baton__revert {task}`. It refuses while this session holds the handoff's Pi, or if HEAD moved. The diff and the revert cover the whole working tree, so edits main makes during a handoff are in them too; ignored files are in neither.
 - Pi's questions go to Claude Code as data; the reply goes back into Pi's dialog.
 - Claude Code's Haiku progress label for a baton agent is refused, and the report counts the refusals.
 - hall: Pi's roster-pi card (rpc mode, named `baton-<task>`) is the handoff's address. After each report, baton mirrors the brief (once, kind `handoff`) and the report (kind `result`, threaded on the brief) with `mcp__roster__send` and `mirror: true`. hall stores them and never delivers them. Mirroring is skipped when roster's send has no `mirror` field (before roster 0.4.8), or when the card isn't in roster's list yet. roster itself refuses a mirror to a hall older than 0.2.0. The outcome goes to `mirror.txt` in the task's records.

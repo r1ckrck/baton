@@ -139,6 +139,14 @@ def scenario_one_at_a_time(s):
     s.wait_row(r'Slow run done after 12s', 40, n)
 
 
+def scenario_two_in_one(s):
+    n = len(s.rows())
+    s.type('twice: Goal: slow SCENARIO:slow=8')
+    _, blob = s.wait_row(r'Async agent launched', 20, n)
+    assert blob.count('Async agent launched') == 1 and ('still running' in blob or 'another handoff is starting' in blob), f'both spawns passed:\n{blob}'
+    s.wait_row(r'Slow run done after 8s', 40, n)
+
+
 def scenario_question(s):
     n = handoff(s, 'Goal: ask SCENARIO:question')
     _, blob = s.wait_row(r'waiting on a question', 40, n)
@@ -168,12 +176,14 @@ def scenario_cancel(s):
     s.key('\x1b[B'); s.key('\x1b[B')
     s.wait_screen('x to stop', 10)
     s.key('x', 2)
-    _, blob = s.wait_row(r'<status>killed</status>', 40, n)
-    time.sleep(6)
-    log = s.fake_log()
-    assert 'aborted' in log or 'stdin closed' in log or 'signal' in log, log
-    s.key('x'); s.key('\x1b')
-    return blob
+    try:
+        _, blob = s.wait_row(r'<status>killed</status>', 40, n)
+        assert 'stopped by the person, before Pi finished' in blob and '+started' in blob, f'no stopped report with its diff:\n{blob}'
+        time.sleep(6)
+        log = s.fake_log()
+        assert 'aborted' in log or 'stdin closed' in log or 'signal' in log, log
+    finally:
+        s.key('x'); s.key('\x1b')
 
 
 def scenario_follow_up(s):
@@ -199,11 +209,11 @@ def scenario_reload(s):
         _, blob = s.wait_row(r'<task-notification>', 60, n)
     finally:
         open(path, 'w').write(text)
-    assert 'interrupted, not done' in blob, blob
+    assert 'interrupted, not done' in blob and '+started' in blob, blob
     time.sleep(3)
 
 
-SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_question, scenario_live,
+SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_question, scenario_live,
                                          scenario_crash, scenario_cancel, scenario_follow_up, scenario_reload]}
 
 if __name__ == '__main__':

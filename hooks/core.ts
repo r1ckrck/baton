@@ -38,20 +38,33 @@ export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? 
 
 // ---------- the brief ----------
 
-/** The commands listed under a `Checks:` heading, one per line (`- cmd`, `* cmd` or `` `cmd` ``), up to a blank line or the next heading. */
+/** A list item's command: `` `cmd` `` (text after it ignored), or the line without its bullet or number. */
+function checkCommand(line: string): string {
+  const item = line.replace(/^([-*+]|\d+[.)])\s+/, '').trim()
+  const quoted = /^`([^`]+)`/.exec(item)
+  return (quoted?.[1] ?? item).trim()
+}
+
+const CHECKS_HEADING = /^\s*(#+\s*)?(\*\*|__)?checks\s*:?\s*(\*\*|__)?\s*:?\s*(.*)$/i
+
+/**
+ * The commands under a `Checks:` heading (`## Checks`, `**Checks:**`, or `Checks: cmd` on one line), one per line in any
+ * list style, up to a blank line after the first or the next heading.
+ */
 export function parseChecks(brief: string): string[] {
   const lines = brief.split('\n')
-  const start = lines.findIndex((l) => /^\s*(#+\s*)?checks\s*:?\s*$/i.test(l))
+  const start = lines.findIndex((l) => CHECKS_HEADING.test(l))
   if (start < 0) return []
-  const checks: string[] = []
+  const inline = CHECKS_HEADING.exec(lines[start] ?? '')?.[4]?.trim()
+  const checks: string[] = inline ? [checkCommand(inline)] : []
   for (const raw of lines.slice(start + 1)) {
     const line = raw.trim()
     if (!line) { if (checks.length) break; continue }
-    if (/^#+\s/.test(line) || /^[A-Z][\w ]*:$/.test(line)) break
-    const cmd = line.replace(/^[-*]\s+/, '').replace(/^`(.*)`$/, '$1').trim()
+    if (/^#+\s/.test(line) || /^(\*\*)?[A-Z][\w ]*:(\*\*)?$/.test(line)) break
+    const cmd = checkCommand(line)
     if (cmd) checks.push(cmd)
   }
-  return checks
+  return checks.filter(Boolean)
 }
 
 /** The prompt Pi gets: the brief under a line that says who asks and how the handoff works. */
@@ -175,7 +188,7 @@ export type Report = {
   why?: string
   answer: string | null
   question?: string
-  diff: { stat: string; patch: string; patchFile: string } | { unavailable: string }
+  diff: { stat: string; patch: string; patchFile: string; truncated?: boolean } | { unavailable: string }
   checks: CheckRun[]
   durationMs: number
   model: string
@@ -215,7 +228,8 @@ export function renderReport(r: Report): string {
   if ('unavailable' in r.diff) out.push(`Diff: ${r.diff.unavailable}`)
   else if (!r.diff.patch) out.push('Diff against the start snapshot: no changes.')
   else {
-    out.push(`Diff against the start snapshot (untracked files included; full patch: ${r.diff.patchFile}):`, r.diff.stat.trimEnd(), '', '```diff', tail(r.diff.patch, DIFF_LIMIT).trimEnd(), '```')
+    const where = r.diff.truncated ? `patch cut at git's 4 MiB output limit, saved as far as it goes: ${r.diff.patchFile}` : `full patch: ${r.diff.patchFile}`
+    out.push(`Diff against the start snapshot (whole working tree, untracked files included; ${where}):`, r.diff.stat.trimEnd(), '', '```diff', tail(r.diff.patch, DIFF_LIMIT).trimEnd(), '```')
   }
   if (r.checks.length) {
     out.push('', 'Checks from the brief, run by baton after Pi finished:')

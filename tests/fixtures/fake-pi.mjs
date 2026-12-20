@@ -4,7 +4,7 @@
 //   SCENARIO:question  asks an input question, finishes with the reply in its answer
 //   SCENARIO:live      asks the guard's "Goes live" confirm, finishes saying what it was told
 //   SCENARIO:crash     exits with code 3 mid-run
-//   SCENARIO:slow=<s>  one tool event every 2 s for <s> seconds (default 60), then finishes
+//   SCENARIO:slow=<s>  writes slow.txt, then one tool event every 2 s for <s> seconds (default 60), then finishes
 //   anything else      finishes at once
 // Logs its life and every command to $FAKE_PI_LOG (default ./fake-pi.log).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -64,6 +64,7 @@ async function run(message) {
       log('crash')
       process.exit(3)
     case 'slow': {
+      writeFileSync('slow.txt', `started ${process.pid}\n`)
       const seconds = Number(scenario[2] ?? 60)
       const end = Date.now() + seconds * 1000
       let n = 0
