@@ -21,7 +21,7 @@ baton makes a Pi run a native Claude Code subagent. It registers the agent type 
    - a "Goes live" confirm is answered `confirmed: false`;
    - any other dialog ends the step as a question, with Pi kept alive.
 5. `agent_settled`: baton asks Pi for `get_last_assistant_text` and `get_session_stats`, closes Pi's stdin (a kill follows 5 s later), runs the brief's checks as main's own Bash calls (`$.agent.call`, so Claude Code's permission rules and dialogs apply; 10 min each), diffs against the snapshot and writes the report. A worker started at `session.start` does this work, so it also runs for a stopped step.
-6. The engine delivers the report to main as the agent's result (`<task-notification>`).
+6. baton hands the report back: through the agent's `SubagentHandback` tool where the session gives it one, otherwise as the step's final text. Main gets it as the agent's message, or inside the `<task-notification>`. A later engine turn with no new user line gets the same report again, and Pi doesn't run.
 
 A later turn of the same agent comes from a line typed in its view, or a SendMessage to it. If Pi is waiting on a question, that turn answers the question. Otherwise it is a follow-up prompt: baton reopens Pi with `--session <file>`, and the diff stays cumulative from the first snapshot.
 
