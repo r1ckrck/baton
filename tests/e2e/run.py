@@ -3,6 +3,8 @@ Needs pexpect and pyte (a scratch venv, never global). Prints PASS/FAIL per scen
 Usage: python tests/e2e/run.py [scenario ...]   (default: all fake-Pi scenarios)
        E2E_REAL=1 python tests/e2e/run.py real_edit real_live   real Pi on cortex (ask pi-kit for a gap first)
 Roster stays off in the Claude Code session, so no check writes a mirror to hall (live data).
+       E2E_LIKE_REAL=1 python tests/e2e/run.py like_real   a session set up like r1ckrck's: auto mode, roster on (mirrors reach
+       hall), and main is the real model (a few small Claude turns), told to make the Agent call; the fake Pi stays
 Leaves nothing behind: its temporary project, its session transcripts and its ~/.claude/baton records are removed.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, threading, time
@@ -24,21 +26,28 @@ class Session:
             open(os.path.join(self.proj, name), 'w').write(text)
         sh('add', '-A'); sh('commit', '-qm', 'base')
         self.real = os.environ.get('E2E_REAL') == '1'
+        self.like_real = os.environ.get('E2E_LIKE_REAL') == '1'
         env = {**os.environ, 'FAKE_PI_LOG': os.path.join(self.logs, 'fake-pi.log'),
                'E2E_LOG': self.logs, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         if not self.real:
             env['BATON_PI'] = FAKE_PI
-        settings = '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false}}'
+        # The installed baton stays off, so only this folder's copy runs.
+        settings = '{"enabledPlugins":{"baton@r1ckrck-claude-mods":false}}' if self.like_real else \
+            '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false,"baton@r1ckrck-claude-mods":false}}'
+        if self.like_real:
+            del env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']  # r1ckrck's sessions don't set it, and auto mode's checks need the traffic
+        mode = 'auto' if self.like_real else 'default'
         self.screen = pyte.Screen(160, 50)
         self.stream = pyte.ByteStream(self.screen)
-        self.child = pexpect.spawn('claude', ['--plugin-dir', BATON, '--plugin-dir', MAIN_MOD, '--permission-mode', 'default',
+        mods = ['--plugin-dir', BATON] + ([] if self.like_real else ['--plugin-dir', MAIN_MOD])
+        self.child = pexpect.spawn('claude', [*mods, '--permission-mode', mode,
                                               '--settings', settings],
                                    cwd=self.proj, env=env, dimensions=(50, 160))
         self.lock = threading.Lock()
         threading.Thread(target=self._pump, daemon=True).start()
         self.wait_screen('Trust this folder', 30)
         self.key('\x1b[B'); self.key('\r')
-        self.wait_screen('manual mode', 30)
+        self.wait_screen('mode on', 30)
 
     def _pump(self):
         while True:
@@ -78,6 +87,8 @@ class Session:
             time.sleep(0.5)
 
     def rows(self):
+        if self.like_real:
+            return self.transcript_rows()
         try:
             return [json.loads(l) for l in open(os.path.join(self.logs, 'main.jsonl')) if l.strip()]
         except FileNotFoundError:
@@ -92,6 +103,23 @@ class Session:
                     return i, blob
             time.sleep(1)
         raise AssertionError(f'main never received /{pattern}/ (last rows: {self.rows()[-3:]})')
+
+    def transcript_rows(self):
+        """Main's user rows from its own transcript, in the shape main-mod logs."""
+        slug = re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(self.proj))
+        rows = []
+        for path in sorted(__import__('glob').glob(os.path.expanduser(f'~/.claude/projects/{slug}/*.jsonl'))):
+            for line in open(path):
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if e.get('type') != 'user':
+                    continue
+                c = e.get('message', {}).get('content')
+                text = c if isinstance(c, str) else '\n'.join(b.get('text', '') if b.get('type') == 'text' else json.dumps(b.get('content', '')) for b in c or [])
+                rows.append({'what': 'main.row', 'text': text, 'toolResults': []})
+        return rows
 
     def fake_log(self):
         try:
@@ -111,7 +139,8 @@ class Session:
 
 
 def task_of(blob):
-    return re.search(r'<task-id>(\w+)</task-id>', blob).group(1)
+    m = re.search(r'<task-id>(\w+)</task-id>', blob) or re.search(r'Task (\w+): ', blob)
+    return m.group(1)
 
 
 def handoff(s, brief):
@@ -235,7 +264,27 @@ def scenario_real_live(s):
     assert 'declined a command that goes live' in blob and ': done' in blob, blob
 
 
-REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live]}
+def scenario_like_real(s):
+    n = len(s.rows())
+    # With E2E_REAL=1 too, the real Pi runs (it has a hall card, so the mirror can land): ask pi-kit for a gap first.
+    brief = ('Goal: create a file new.txt in this folder containing the single line new from fake pi. Do nothing else.' if s.real
+             else 'Goal: edit SCENARIO:edit') + '\\nChecks:\\n- cat new.txt'
+    s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:pi", run_in_background true, description "e2e edit", '
+           f'prompt "{brief}". Then wait for its result and reply with only its second line.')
+    _, note = s.wait_row(r'<task-notification>', 180, n)
+    # Where hand-back is on, the notice only points at the report, which arrives as the agent's own message.
+    _, blob = s.wait_row(r'not a request from r1ckrck', 30, n)
+    print(note[:600] + '\n' + blob[:2500], flush=True)
+    rec = os.path.join(RECORDS, task_of(blob), 'mirror.txt')
+    print('  mirror: ' + (open(rec).read().strip() if os.path.exists(rec) else 'none'), flush=True)
+    assert 'not a request from r1ckrck' in blob and ': done' in blob and '+new from fake pi' in blob, f'the report did not reach main:\n{blob}'
+    mirror = open(os.path.join(RECORDS, task_of(blob), 'mirror.txt')).read()
+    print('  mirror: ' + mirror.strip(), flush=True)
+    if s.real:
+        assert mirror.count('\n') == 1 and 'mirrored to' in mirror and 'never delivered' in mirror, mirror
+
+
+REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real]}
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_question, scenario_live,
                                          scenario_crash, scenario_cancel, scenario_follow_up, scenario_reload]}

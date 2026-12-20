@@ -3,7 +3,8 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  isBatonLabelRequest, labelBrief, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName, renderReport, uiAction,
+  installedVersion, isBatonLabelRequest, labelBrief, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
 import * as snapshot from './snapshot.ts'
@@ -39,6 +40,9 @@ type Live = Saved & {
   notes: string[]
   labelsRefused: number
   runStart: number
+  /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for Pi. */
+  userRows: number
+  lastReport: string | null
 }
 
 type Outcome = { status: Status; why?: string }
@@ -49,6 +53,7 @@ const handoffs = new Map<string, Live>()
 /** The handoff the one-at-a-time rule holds the slot for, from its spawn until its turn ends; agentId null while it spawns. */
 let slot: { agentId: string | null } | null = null
 const spawnCwd = new Map<string, string>()
+const HANDBACK_TOOL = 'SubagentHandback'
 let home = ''
 /** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake Pi. */
 let piPath = ''
@@ -104,6 +109,7 @@ async function reportWorker($: any): Promise<void> {
 async function finishWork($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
   await save($, h)
   const text = await report($, h, out, answer, stats)
+  h.lastReport = text
   await mirror($, h, text)
   return text
 }
@@ -274,19 +280,22 @@ async function mirror($: any, h: Live, reportText: string): Promise<void> {
 }
 
 async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
-  const send = (await $.tool.list()).find((t: Rec) => t.name === 'mcp__roster__send')
-  const notReady = mirrorReady(send?.inputSchema)
-  if (notReady) return `skipped: ${notReady}`
-  const listed = await $.tool.call({ tool: 'mcp__roster__list' })
+  const tools: Rec[] = await $.tool.list()
+  const send = rosterTool(tools as { name: string }[], 'send') as Rec | undefined
+  const list = rosterTool(tools as { name: string }[], 'list') as Rec | undefined
+  const installed = await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`).catch(() => '')
+  const notReady = mirrorReady(send as any, installedVersion(installed, 'roster'))
+  if (notReady) return `skipped: ${notReady} (${tools.length} tools seen${tools.some((t) => /roster/i.test(t.name)) ? `: ${tools.filter((t) => /roster/i.test(t.name)).map((t) => t.name).join(', ')}` : ''})`
+  const listed = await $.tool.call({ tool: list?.name ?? 'mcp__roster__list' })
   const to = addressIn(String(listed.text ?? ''), piName(h.task))
   if (!to) return `skipped: no hall card for ${piName(h.task)} yet`
   if (!h.mirrorBriefId) {
-    const sent = await $.tool.call({ tool: 'mcp__roster__send', to, kind: 'handoff', mirror: true, body: mirrorBody(h.texts[0] ?? '') })
+    const sent = await $.tool.call({ tool: send!.name, to, kind: 'handoff', mirror: true, body: mirrorBody(h.texts[0] ?? '') })
     h.mirrorBriefId = messageIdOf(String(sent.text ?? ''))
     if (!h.mirrorBriefId) return `brief not mirrored: ${String(sent.text ?? sent.deny ?? '').slice(0, 200)}`
     await save($, h)
   }
-  const sent = await $.tool.call({ tool: 'mcp__roster__send', to, kind: 'result', mirror: true, replyTo: h.mirrorBriefId, body: mirrorBody(reportText) })
+  const sent = await $.tool.call({ tool: send!.name, to, kind: 'result', mirror: true, replyTo: h.mirrorBriefId, body: mirrorBody(reportText) })
   return `mirrored to ${to}: ${String(sent.text ?? sent.deny ?? '').slice(0, 200)}`
 }
 
@@ -305,7 +314,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
     token: null, split: new JsonlSplitter(), pendingRead: null, question: null, settled: null, responses: new Map(), notes: [],
-    labelsRefused: 0, runStart: Date.now(),
+    labelsRefused: 0, runStart: Date.now(), userRows: 0, lastReport: null,
   }
   handoffs.set(agentId, h)
   if (!saved) {
@@ -318,8 +327,12 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
 /** One turn of a baton agent: start, continue or answer Pi, follow it to an outcome, and return the report. */
 async function* turn($: any, agentId: string, description: string, cwd: string, signal: AbortSignal): AsyncGenerator<any, string> {
   const rows: Rec[] = await $.session.messages({ agentId })
-  const lastUser = String(rows.filter((r) => r.role === 'user').at(-1)?.text ?? '')
+  const users = rows.filter((r) => r.role === 'user' && String(r.text ?? '').trim())
+  const lastUser = String(users.at(-1)?.text ?? '')
   const h = await handoffFor($, agentId, description, cwd, lastUser)
+  // The engine starts a turn of its own (a nudge to report) with no new user line: report again, don't rerun Pi.
+  if (h.lastReport !== null && users.length <= h.userRows && !h.token) return h.lastReport
+  h.userRows = users.length
   h.runStart = Date.now()
   h.notes = []
   h.labelsRefused = 0
@@ -449,6 +462,9 @@ export const register: Register = (on, options) => {
     } catch (err) {
       text = await failed($, e.agentId, err)
     }
+    // Where Claude Code gives background agents a hand-back tool (a server-side switch), the report must go through
+    // it; elsewhere the agent has none and its final text is the report.
+    await $.agent.call({ tool: HANDBACK_TOOL, input: { message: text }, agentId: e.agentId }).catch(() => null)
     yield { kind: 'text', index: 1, text }
     return { turnId: e.turnId, index: e.index, answer: text, toolUses: [] } as any
   })

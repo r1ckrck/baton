@@ -15,10 +15,35 @@ export const piName = (task: string) => `baton-${task.slice(0, 8)}`
  * Whether roster's send can mirror: roster 0.4.8 takes `mirror` and sends one only to a hall that stores without
  * delivering. An older roster would drop the flag and deliver the copy a second time.
  */
-export function mirrorReady(sendSchema: Record<string, unknown> | undefined): string | null {
-  if (!sendSchema) return 'roster is not loaded'
-  const props = (sendSchema.properties ?? {}) as Record<string, unknown>
-  return 'mirror' in props ? null : "roster's send tool has no mirror field (needs roster 0.4.8)"
+export function mirrorReady(send: { name: string; inputSchema?: Record<string, unknown> } | undefined, rosterVersion: string | null): string | null {
+  if (!send) return 'roster is not loaded'
+  const props = send.inputSchema?.properties as Record<string, unknown> | undefined
+  // The session's tool list may carry no schema for a plugin's tool; then roster's installed version decides.
+  if (props) return 'mirror' in props ? null : "roster's send tool has no mirror field (needs roster 0.4.8)"
+  if (!rosterVersion) return "roster's version is unknown, so its send may not take mirror"
+  return versionAtLeast(rosterVersion, '0.4.8') ? null : `roster ${rosterVersion} has no mirror (needs 0.4.8)`
+}
+
+export function versionAtLeast(v: string, min: string): boolean {
+  const a = v.split('.').map(Number)
+  const b = min.split('.').map(Number)
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0)
+  return true
+}
+
+/** roster's version in Claude Code's installed_plugins.json, or null. */
+export function installedVersion(json: string, plugin: string): string | null {
+  try {
+    const plugins = (JSON.parse(json).plugins ?? {}) as Record<string, { version?: string }[] | { version?: string }>
+    const key = Object.keys(plugins).find((k) => k.startsWith(`${plugin}@`))
+    const entry = key ? plugins[key] : undefined
+    return (Array.isArray(entry) ? entry[0]?.version : entry?.version) ?? null
+  } catch { return null }
+}
+
+/** roster's send tool in the session's tool list, by pattern: a plugin's MCP tool name can carry a prefix. */
+export function rosterTool<T extends { name: string }>(tools: readonly T[], verb: 'send' | 'list'): T | undefined {
+  return tools.find((t) => t.name === `mcp__roster__${verb}`) ?? tools.find((t) => /roster/i.test(t.name) && t.name.endsWith(`__${verb}`))
 }
 
 /** The full hall address of a card named `name`, from roster's list output (one card per line, address first). */

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, addressIn, answerFor, countHarness, messageIdOf, mirrorReady, piName, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, addressIn, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -127,9 +127,20 @@ describe('harness counters', () => {
 
 describe('hall mirror', () => {
   test('mirrors only through a roster send that takes the flag', () => {
-    expect(mirrorReady(undefined)).toBe('roster is not loaded')
-    expect(mirrorReady({ properties: { to: {}, body: {} } })).toContain('needs roster 0.4.8')
-    expect(mirrorReady({ properties: { to: {}, body: {}, mirror: { type: 'boolean' } } })).toBe(null)
+    expect(mirrorReady(undefined, '0.4.8')).toBe('roster is not loaded')
+    expect(mirrorReady({ name: 'mcp__roster__send', inputSchema: { properties: { to: {}, body: {} } } }, null)).toContain('needs roster 0.4.8')
+    expect(mirrorReady({ name: 'mcp__roster__send', inputSchema: { properties: { to: {}, body: {}, mirror: { type: 'boolean' } } } }, null)).toBe(null)
+    expect(mirrorReady({ name: 'mcp__roster__send' }, '0.4.10')).toBe(null)
+    expect(mirrorReady({ name: 'mcp__roster__send' }, '0.4.7')).toContain('needs 0.4.8')
+    expect(mirrorReady({ name: 'mcp__roster__send' }, null)).toContain('unknown')
+    const installed = JSON.stringify({ version: 2, plugins: { 'roster@r1ckrck-claude-mods': [{ version: '0.4.8' }] } })
+    expect(installedVersion(installed, 'roster')).toBe('0.4.8')
+    expect(installedVersion('nope', 'roster')).toBe(null)
+  })
+  test('finds roster\'s tools under a plugin prefix too', () => {
+    expect(rosterTool([{ name: 'Bash' }, { name: 'mcp__plugin_roster_roster__send' }], 'send')?.name).toBe('mcp__plugin_roster_roster__send')
+    expect(rosterTool([{ name: 'mcp__roster__send' }, { name: 'mcp__x_roster__send' }], 'send')?.name).toBe('mcp__roster__send')
+    expect(rosterTool([{ name: 'mcp__other__send' }], 'send')).toBe(undefined)
   })
   test('finds the handoff card\'s full address in roster\'s list, and nothing that only starts like it', () => {
     const name = piName('a1b2c3d4e5f6')
