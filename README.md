@@ -88,3 +88,7 @@ Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch
 | End to end | `python tests/e2e/run.py`: a real Claude Code session, off-screen, against a fake Pi (`tests/fixtures/fake-pi.mjs`). Needs `pexpect` and `pyte`. A test-only mod plays the main model, so it makes no model call. |
 
 How it works: `docs/architecture.md`. Engine facts it relies on: `docs/constraints.md`.
+
+## License
+
+GPL-3.0. See [LICENSE](LICENSE).

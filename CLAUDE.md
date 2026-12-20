@@ -8,7 +8,7 @@ baton is a Claude Code plugin that lets Claude Code hand tasks to local agents (
 |---|---|
 | `hooks/` | `core.ts`: pure logic. `snapshot.ts`: git snapshot, diff and revert (pure, I/O passed in). `register.ts`: the hooks and all I/O. |
 | `tests/` | `core.test.ts` (`claude plugin test`), `snapshot.node.ts` (node, real git), `fixtures/fake-pi.mjs` (Pi's rpc, scripted by `SCENARIO:<name>` in the brief), and `e2e/` (`run.py` drives a real Claude Code session off-screen; `main-mod/` plays main's model so it makes no model call) |
-| `.claude-plugin/` | `plugin.json`: name, version, settings (`userConfig`: Pi path, model, person) |
+| `.claude-plugin/` | `plugin.json`: name, version, license, settings (`userConfig`: Pi path, model, person) |
 
 ## Docs
 
