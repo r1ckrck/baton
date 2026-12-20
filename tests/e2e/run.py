@@ -282,6 +282,8 @@ def scenario_like_real(s):
     print('  mirror: ' + mirror.strip(), flush=True)
     if s.real:
         assert mirror.count('\n') == 1 and 'mirrored to' in mirror and 'never delivered' in mirror, mirror
+        state = json.load(open(os.path.join(RECORDS, task_of(blob), 'state.json')))
+        print(f'  hall thread (the brief\'s id): {state["mirrorBriefId"]}', flush=True)
 
 
 REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real]}
