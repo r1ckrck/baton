@@ -1,0 +1,233 @@
+"""End-to-end check of baton in a real Claude Code session, off-screen, with the fake Pi. No model calls.
+Needs pexpect and pyte (a scratch venv, never global). Prints PASS/FAIL per scenario; exit code 1 on any FAIL.
+Usage: python tests/e2e/run.py [scenario ...]   (default: all)
+Leaves nothing behind: its temporary project, its session transcripts and its ~/.claude/baton records are removed.
+"""
+import json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import pexpect, pyte
+
+BATON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+FAKE_PI = os.path.join(BATON, 'tests', 'fixtures', 'fake-pi.mjs')
+MAIN_MOD = os.path.join(BATON, 'tests', 'e2e', 'main-mod')
+RECORDS = os.path.expanduser('~/.claude/baton')
+
+
+class Session:
+    def __init__(self):
+        self.proj = tempfile.mkdtemp(prefix='baton-e2e-')
+        self.logs = tempfile.mkdtemp(prefix='baton-e2e-log-')
+        sh = lambda *a: subprocess.run(['git', *a], cwd=self.proj, check=True, capture_output=True)
+        sh('init', '-q'); sh('config', 'user.email', 'e2e@local'); sh('config', 'user.name', 'e2e')
+        for name, text in {'README.md': '# e2e\n', 'changed.txt': 'original\n'}.items():
+            open(os.path.join(self.proj, name), 'w').write(text)
+        sh('add', '-A'); sh('commit', '-qm', 'base')
+        env = {**os.environ, 'BATON_PI': FAKE_PI, 'FAKE_PI_LOG': os.path.join(self.logs, 'fake-pi.log'),
+               'E2E_LOG': self.logs, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
+        self.screen = pyte.Screen(160, 50)
+        self.stream = pyte.ByteStream(self.screen)
+        self.child = pexpect.spawn('claude', ['--plugin-dir', BATON, '--plugin-dir', MAIN_MOD, '--permission-mode', 'default',
+                                              '--settings', '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false}}'],
+                                   cwd=self.proj, env=env, dimensions=(50, 160))
+        self.lock = threading.Lock()
+        threading.Thread(target=self._pump, daemon=True).start()
+        self.wait_screen('Trust this folder', 30)
+        self.key('\x1b[B'); self.key('\r')
+        self.wait_screen('manual mode', 30)
+
+    def _pump(self):
+        while True:
+            try:
+                data = self.child.read_nonblocking(65536, timeout=1)
+            except pexpect.TIMEOUT:
+                continue
+            except (pexpect.EOF, OSError):
+                return
+            with self.lock:
+                self.stream.feed(data)
+
+    def text(self):
+        with self.lock:
+            return '\n'.join(l.rstrip() for l in self.screen.display)
+
+    def key(self, s, pause=0.6):
+        self.child.send(s); time.sleep(pause)
+
+    def type(self, line):
+        self.child.send(line); time.sleep(0.5); self.key('\r', 1.0)
+
+    def wait_screen(self, needle, timeout):
+        end = time.time() + timeout
+        while time.time() < end:
+            if needle in self.text():
+                return True
+            time.sleep(0.5)
+        raise AssertionError(f'screen never showed {needle!r}:\n{self.text()}')
+
+    def to_main(self):
+        self.key('\x1b[B')
+        self.wait_screen('❯ ◯ main', 10)
+        self.key('\r', 2)
+        end = time.time() + 10
+        while 'Message @' in self.text() and time.time() < end:
+            time.sleep(0.5)
+
+    def rows(self):
+        try:
+            return [json.loads(l) for l in open(os.path.join(self.logs, 'main.jsonl')) if l.strip()]
+        except FileNotFoundError:
+            return []
+
+    def wait_row(self, pattern, timeout, after=0):
+        end = time.time() + timeout
+        while time.time() < end:
+            for i, r in enumerate(self.rows()):
+                blob = r.get('text', '') + json.dumps(r.get('toolResults', []))
+                if i >= after and r['what'] == 'main.row' and re.search(pattern, blob, re.S):
+                    return i, blob
+            time.sleep(1)
+        raise AssertionError(f'main never received /{pattern}/ (last rows: {self.rows()[-3:]})')
+
+    def fake_log(self):
+        try:
+            return open(os.path.join(self.logs, 'fake-pi.log')).read()
+        except FileNotFoundError:
+            return ''
+
+    def close(self):
+        self.child.terminate(force=True)
+        tasks = set(re.findall(r'<task-id>(\w+)</task-id>', json.dumps(self.rows())))
+        slug = re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(self.proj))
+        for t in tasks:
+            shutil.rmtree(os.path.join(RECORDS, t), ignore_errors=True)
+        shutil.rmtree(os.path.expanduser(f'~/.claude/projects/{slug}'), ignore_errors=True)
+        shutil.rmtree(self.proj, ignore_errors=True)
+        shutil.rmtree(self.logs, ignore_errors=True)
+
+
+def task_of(blob):
+    return re.search(r'<task-id>(\w+)</task-id>', blob).group(1)
+
+
+def handoff(s, brief):
+    n = len(s.rows())
+    s.type(f'handoff: {brief}')
+    return n
+
+
+def scenario_edit(s):
+    n = handoff(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- cat new.txt\\n- false')
+    _, blob = s.wait_row(r'<status>completed</status>', 60, n)
+    for part in ['not a request from r1ckrck', ': done', 'Edited changed.txt', '+new from fake pi', '+changed by fake pi',
+                 '`cat new.txt`: exit 0', '`false`: exit 1', 'Harness events: guard 1', 'tokens in 1200', 'revert tool with task']:
+        assert part in blob, f'result lacks {part!r}:\n{blob}'
+    task = task_of(blob)
+    assert subprocess.run(['git', 'rev-parse', '--verify', f'refs/baton/{task}'], cwd=s.proj, capture_output=True).returncode == 0
+    assert 'BATON_TASK=' + task in s.fake_log(), 'Pi did not get BATON_TASK'
+    assert "Request from r1ckrck's Claude Code session" in s.fake_log(), 'the brief was not labelled'
+    n = len(s.rows())
+    s.type(f'revert: {task}')
+    _, blob = s.wait_row(r'reverted to the snapshot', 30, n)
+    assert open(os.path.join(s.proj, 'changed.txt')).read() == 'original\n', 'changed.txt not restored'
+    assert not os.path.exists(os.path.join(s.proj, 'new.txt')), 'new.txt not removed'
+
+
+def scenario_one_at_a_time(s):
+    n = handoff(s, 'Goal: slow SCENARIO:slow=12')
+    s.wait_row(r'Async agent launched', 20, n)
+    m = handoff(s, 'Goal: second')
+    s.wait_row(r'is still running', 20, m)
+    s.wait_row(r'Slow run done after 12s', 40, n)
+
+
+def scenario_question(s):
+    n = handoff(s, 'Goal: ask SCENARIO:question')
+    _, blob = s.wait_row(r'waiting on a question', 40, n)
+    assert 'Which name should the file get?' in blob, blob
+    m = len(s.rows())
+    s.type(f'reply: {task_of(blob)} chosen.txt')
+    _, blob = s.wait_row(r'Got the answer: chosen\.txt', 40, m)
+    assert ': done' in blob, blob
+
+
+def scenario_live(s):
+    n = handoff(s, 'Goal: push SCENARIO:live')
+    _, blob = s.wait_row(r'<status>completed</status>', 40, n)
+    assert 'confirmed=false' in blob and 'declined a command that goes live' in blob, blob
+
+
+def scenario_crash(s):
+    n = handoff(s, 'Goal: crash SCENARIO:crash')
+    _, blob = s.wait_row(r'<task-notification>', 40, n)
+    assert 'interrupted, not done (Pi exited with code 3' in blob, blob
+
+
+def scenario_cancel(s):
+    n = handoff(s, 'Goal: cancel SCENARIO:slow=60')
+    s.wait_row(r'Async agent launched', 20, n)
+    time.sleep(6)
+    s.key('\x1b[B'); s.key('\x1b[B')
+    s.wait_screen('x to stop', 10)
+    s.key('x', 2)
+    _, blob = s.wait_row(r'<status>killed</status>', 40, n)
+    time.sleep(6)
+    log = s.fake_log()
+    assert 'aborted' in log or 'stdin closed' in log or 'signal' in log, log
+    s.key('x'); s.key('\x1b')
+    return blob
+
+
+def scenario_follow_up(s):
+    n = handoff(s, 'Goal: slow SCENARIO:slow=12')
+    s.wait_row(r'Async agent launched', 20, n)
+    s.key('\x1b[B'); s.key('\x1b[B'); s.key('\r', 2)
+    s.wait_screen('Message @baton:pi', 10)
+    s.type('more please SCENARIO:slow=45')
+    _, blob = s.wait_row(r'Slow run done after 45s', 90, n + 2)
+    print('  follow-up notes: ' + (re.search(r'Notes: [^\\]*', blob) or ['none'])[0], flush=True)
+    assert '--session' in s.fake_log(), 'the follow-up did not resume the Pi session'
+    s.to_main()
+
+
+def scenario_reload(s):
+    n = handoff(s, 'Goal: slow SCENARIO:slow=40')
+    s.wait_row(r'Async agent launched', 20, n)
+    time.sleep(6)
+    path = os.path.join(BATON, 'hooks', 'register.ts')
+    text = open(path).read()
+    open(path, 'w').write(text + '\n// e2e reload\n')
+    try:
+        _, blob = s.wait_row(r'<task-notification>', 60, n)
+    finally:
+        open(path, 'w').write(text)
+    assert 'interrupted, not done' in blob, blob
+    time.sleep(3)
+
+
+SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_question, scenario_live,
+                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_reload]}
+
+if __name__ == '__main__':
+    names = sys.argv[1:] or list(SCENARIOS)
+    s = Session()
+    failed = 0
+    try:
+        for name in names:
+            try:
+                extra = SCENARIOS[name](s)
+                print(f'PASS {name}', flush=True)
+                if extra:
+                    print(extra[:2000], flush=True)
+            except AssertionError as err:
+                failed += 1
+                print(f'FAIL {name}: {err}', flush=True)
+                print(s.text(), flush=True)
+        models = [r for r in s.rows() if r['what'] == 'model.request']
+        agent = [r for r in models if 'cc_is_subagent=true' in r['head']]
+        print(f'model requests that reached the e2e guard: {len(models)}, {len(agent)} for a subagent '
+              f'({sum(r["label"] for r in agent)} progress labels); main\'s own (session titles) are not baton\'s', flush=True)
+        for r in agent:
+            failed += 1
+            print(f'FAIL baton let a model request for its agent through: {r["head"]}', flush=True)
+    finally:
+        s.close()
+    sys.exit(1 if failed else 0)

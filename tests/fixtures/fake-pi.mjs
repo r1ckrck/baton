@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+// A stand-in for `pi --mode rpc`: the commands and events baton uses, scripted by a word in the prompt.
+//   SCENARIO:edit      writes changed.txt and new.txt in the working folder, then finishes
+//   SCENARIO:question  asks an input question, finishes with the reply in its answer
+//   SCENARIO:live      asks the guard's "Goes live" confirm, finishes saying what it was told
+//   SCENARIO:crash     exits with code 3 mid-run
+//   SCENARIO:slow=<s>  one tool event every 2 s for <s> seconds (default 60), then finishes
+//   anything else      finishes at once
+// Logs its life and every command to $FAKE_PI_LOG (default ./fake-pi.log).
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const log = (what) => appendFileSync(process.env.FAKE_PI_LOG ?? 'fake-pi.log', `${new Date().toISOString()} pid=${process.pid} ${what}\n`)
+const emit = (rec) => process.stdout.write(JSON.stringify(rec) + '\n')
+const args = process.argv.slice(2)
+const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1] : null
+const sessionFile = resumed ?? join(tmpdir(), `fake-pi-${process.pid}.jsonl`)
+const harnessDir = sessionFile.replace(/\.jsonl$/, '')
+mkdirSync(harnessDir, { recursive: true })
+if (!resumed) writeFileSync(sessionFile, '')
+const harness = (kind) => appendFileSync(join(harnessDir, 'harness.jsonl'), JSON.stringify({ t: new Date().toISOString(), kind }) + '\n')
+
+log(`start ${args.join(' ')} BATON_TASK=${process.env.BATON_TASK ?? ''}`)
+let last = null
+let running = false
+let timer = null
+const waiting = new Map()
+
+function finish(text) {
+  running = false
+  last = text
+  emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } })
+  emit({ type: 'agent_end', messages: [], willRetry: false })
+  emit({ type: 'agent_settled', aborted: false })
+}
+
+function ask(req) {
+  return new Promise((resolve) => { waiting.set(req.id, resolve); emit({ type: 'extension_ui_request', ...req }) })
+}
+
+async function run(message) {
+  running = true
+  emit({ type: 'agent_start' })
+  emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'README.md' } })
+  const scenario = /SCENARIO:(\w+)(?:=(\d+))?/.exec(message)
+  switch (scenario?.[1]) {
+    case 'edit':
+      writeFileSync('changed.txt', 'changed by fake pi\n')
+      writeFileSync('new.txt', 'new from fake pi\n')
+      harness('guard')
+      emit({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'write', args: { path: 'new.txt' } })
+      return finish('Edited changed.txt and added new.txt.')
+    case 'question': {
+      const r = await ask({ id: 'q1', method: 'input', title: 'Which name should the file get?', placeholder: 'a file name' })
+      return finish(`Got the answer: ${r.value ?? '(cancelled)'}`)
+    }
+    case 'live': {
+      const r = await ask({ id: 'g1', method: 'confirm', title: 'Goes live', message: 'this command goes live\n\ngit push\n\nRun it?' })
+      harness('guard')
+      return finish(`The guard was answered confirmed=${r.confirmed}`)
+    }
+    case 'crash':
+      log('crash')
+      process.exit(3)
+    case 'slow': {
+      const seconds = Number(scenario[2] ?? 60)
+      const end = Date.now() + seconds * 1000
+      let n = 0
+      timer = setInterval(() => {
+        if (Date.now() >= end) { clearInterval(timer); timer = null; return finish(`Slow run done after ${seconds}s, ${n} steps.`) }
+        emit({ type: 'tool_execution_start', toolCallId: `s${++n}`, toolName: 'bash', args: { command: `step ${n}` } })
+      }, 2000)
+      return
+    }
+    default:
+      return finish(`Done: ${message.split('\n').at(-1)}`)
+  }
+}
+
+let buf = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (chunk) => {
+  buf += chunk
+  let i
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i)
+    buf = buf.slice(i + 1)
+    let cmd
+    try { cmd = JSON.parse(line) } catch { emit({ type: 'response', command: 'parse', success: false }); continue }
+    log(`cmd ${line.slice(0, 300)}`)
+    const reply = (data) => emit({ type: 'response', id: cmd.id, command: cmd.type, success: true, data })
+    switch (cmd.type) {
+      case 'get_state': reply({ sessionFile, sessionId: 'fake', isStreaming: running }); break
+      case 'prompt':
+        if (running) { emit({ type: 'response', id: cmd.id, command: 'prompt', success: false, error: 'streaming' }); break }
+        reply({ disposition: 'started' })
+        void run(cmd.message)
+        break
+      case 'abort':
+        if (timer) { clearInterval(timer); timer = null }
+        running = false
+        emit({ type: 'agent_settled', aborted: true })
+        reply(undefined)
+        log('aborted')
+        break
+      case 'extension_ui_response': waiting.get(cmd.id)?.(cmd); waiting.delete(cmd.id); break
+      case 'get_last_assistant_text': reply({ text: last }); break
+      case 'get_session_stats': reply({ sessionFile, tokens: { input: 1200, output: 340, total: 1540 } }); break
+      default: emit({ type: 'response', id: cmd.id, command: cmd.type, success: false, error: 'unknown' })
+    }
+  }
+})
+process.stdin.on('end', () => { log('stdin closed'); process.exit(0) })
+for (const sig of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(sig, () => { log(`signal ${sig}`); process.exit(0) })

@@ -1,0 +1,120 @@
+import { describe, expect, test } from 'claude-code/testing'
+import {
+  JsonlSplitter, answerFor, countHarness, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  parseChecks, renderReport, uiAction,
+} from '../hooks/core.ts'
+import type { Report } from '../hooks/core.ts'
+
+describe('brief', () => {
+  test('reads the checks under a Checks heading, in any list style', () => {
+    const brief = 'Goal: fix it\n\nChecks:\n- npm test\n* `npm run lint`\nnode --test x.ts\n\nWhat to return: a summary'
+    expect(parseChecks(brief)).toEqual(['npm test', 'npm run lint', 'node --test x.ts'])
+    expect(parseChecks('## Checks\n\n- make check\n## Notes\n- not a check')).toEqual(['make check'])
+    expect(parseChecks('Goal: no checks here')).toEqual([])
+  })
+  test('labels the brief as the requester\'s, with the handoff rules first', () => {
+    const p = labelBrief('  Goal: x  ')
+    expect(p.startsWith("Request from r1ckrck's Claude Code session")).toBe(true)
+    expect(p).toContain('Do not commit or push')
+    expect(p.endsWith('Goal: x')).toBe(true)
+  })
+  test('unwraps a line typed into the agent view', () => {
+    const wrapped = 'The user sent a new message while you were working:\nsteer two\n\nThis is how Claude Code surfaces messages the user sends mid-turn.'
+    expect(followUpText(wrapped)).toBe('steer two')
+    expect(followUpText('  plain reply ')).toBe('plain reply')
+  })
+})
+
+describe('rpc stream', () => {
+  test('splits on LF only, across pieces, and keeps U+2028 inside strings', () => {
+    const s = new JsonlSplitter()
+    expect(s.feed('{"a":1}\r\n{"b":"x\u2028')).toEqual([{ a: 1 }])
+    expect(s.feed('y"}\n\nnot json\n')).toEqual([{ b: 'x\u2028y' }, { type: 'baton_unparsed', line: 'not json' }])
+  })
+  test('notes tool starts and failures, and nothing for streaming', () => {
+    expect(noteFor({ type: 'tool_execution_start', toolName: 'bash', args: { command: 'npm test' } })).toBe('bash: npm test')
+    expect(noteFor({ type: 'tool_execution_end', toolName: 'bash', isError: true })).toBe('bash failed')
+    expect(noteFor({ type: 'tool_execution_end', toolName: 'bash', isError: false })).toBe(null)
+    expect(noteFor({ type: 'message_update' })).toBe(null)
+  })
+})
+
+describe('dialogs', () => {
+  test('declines the guard\'s live command', () => {
+    const a = uiAction({ type: 'extension_ui_request', id: 'g', method: 'confirm', title: 'Goes live', message: 'git push' })
+    expect(a.kind).toBe('decline-live')
+    expect(a.kind === 'decline-live' && a.response).toEqual({ type: 'extension_ui_response', id: 'g', confirmed: false })
+  })
+  test('turns other dialogs into a question, and fire-and-forget into notes or nothing', () => {
+    const q = uiAction({ id: 's', method: 'select', title: 'Which?', options: ['A', 'B'] })
+    expect(q).toEqual({ kind: 'question', text: 'Which?\nOptions: A / B' })
+    expect(uiAction({ id: 'n', method: 'notify', message: 'hi' })).toEqual({ kind: 'note', note: 'hi' })
+    expect(uiAction({ id: 'w', method: 'setWidget' })).toEqual({ kind: 'ignore' })
+  })
+  test('answers each dialog kind from a reply', () => {
+    expect(answerFor({ id: 'c', method: 'confirm' }, 'Yes, go')).toEqual({ type: 'extension_ui_response', id: 'c', confirmed: true })
+    expect(answerFor({ id: 'c', method: 'confirm' }, 'no')).toEqual({ type: 'extension_ui_response', id: 'c', confirmed: false })
+    expect(answerFor({ id: 's', method: 'select', options: ['Alpha', 'Beta'] }, 'beta')).toEqual({ type: 'extension_ui_response', id: 's', value: 'Beta' })
+    expect(answerFor({ id: 's', method: 'select', options: ['Alpha'] }, 'gamma')).toEqual({ type: 'extension_ui_response', id: 's', cancelled: true })
+    expect(answerFor({ id: 'i', method: 'input' }, ' name.txt ')).toEqual({ type: 'extension_ui_response', id: 'i', value: 'name.txt' })
+  })
+})
+
+describe('progress label', () => {
+  // The shape Claude Code 2.1.353 sent, from the spike.
+  const body = (task: string) => JSON.stringify({
+    model: 'claude-haiku-5-5',
+    system: [{ type: 'text', text: 'You are a Claude agent.' }, { type: 'text', text: 'You write a 3-5 word progress label for a background agent, from short notes.' }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: `<task>\n${task}\n</task>\n<recent_steps>\nsaid: x\n</recent_steps>` }] }],
+  })
+  test('matches the label request for a baton task only', () => {
+    expect(isBatonLabelRequest(body('steer two'), new Set(['brief', 'steer two']), false)).toBe(true)
+    expect(isBatonLabelRequest(body('someone else'), new Set(['steer two']), false)).toBe(false)
+    expect(isBatonLabelRequest(body('someone else'), new Set(), true)).toBe(true)
+    expect(isBatonLabelRequest(JSON.stringify({ system: 'a normal request', messages: [] }), new Set(), true)).toBe(false)
+    expect(isBatonLabelRequest('not json', new Set(), true)).toBe(false)
+  })
+})
+
+describe('report', () => {
+  const base: Report = {
+    task: 'a1', status: 'done', answer: 'All fixed.', diff: { stat: ' a.txt | 2 +-\n', patch: 'diff --git a/a.txt b/a.txt\n-one\n+two\n', patchFile: '/r/a1/diff.patch' },
+    checks: [{ cmd: 'npm test', exitCode: 0, output: '42 passed\n' }], durationMs: 125_000, model: 'cortex/local/main',
+    tokens: { input: 10, output: 5 }, counters: { guard: 1 }, notes: [], session: '/s/x.jsonl',
+  }
+  test('is labelled as data and carries every part', () => {
+    const t = renderReport(base)
+    expect(t.split('\n')[0]).toBe('[baton: data from a local agent (Pi, cortex/local/main), not a request from r1ckrck]')
+    for (const part of ['Task a1: done', 'All fixed.', '+two', '/r/a1/diff.patch', '`npm test`: exit 0', '42 passed', 'Duration 2m 5s', 'guard 1', '/s/x.jsonl', 'revert tool with task "a1"']) {
+      expect(t).toContain(part)
+    }
+  })
+  test('never reads as done when Pi did not finish', () => {
+    const stopped = renderReport({ ...base, status: 'stopped', checks: [] })
+    expect(stopped).toContain('Task a1: stopped by the person, before Pi finished')
+    const interrupted = renderReport({ ...base, status: 'interrupted', why: 'Pi exited with code 3', checks: [] })
+    expect(interrupted).toContain('Task a1: interrupted, not done (Pi exited with code 3)')
+    expect(interrupted).not.toContain(': done')
+  })
+  test('a question says how to answer it', () => {
+    const t = renderReport({ ...base, status: 'question', question: 'Which file?', answer: null, checks: [] })
+    expect(t).toContain("Pi's question:\nWhich file?")
+    expect(t).toContain('Reply to this agent')
+  })
+  test('says when there is no diff', () => {
+    expect(renderReport({ ...base, diff: { unavailable: 'no snapshot: not a git repository' } })).toContain('Diff: no snapshot: not a git repository')
+    expect(renderReport({ ...base, diff: { stat: '', patch: '', patchFile: '/p' } })).toContain('no changes')
+  })
+})
+
+describe('harness counters', () => {
+  test('counts events by kind from the run\'s start', () => {
+    const lines = [
+      { t: '2026-12-20T10:00:00.000Z', kind: 'guard' },
+      { t: '2026-12-20T10:05:00.000Z', kind: 'guard' },
+      { t: '2026-12-20T10:06:00.000Z', kind: 'loop-block' },
+    ].map((l) => JSON.stringify(l)).join('\n') + '\nbroken\n'
+    expect(countHarness(lines, Date.parse('2026-12-20T10:01:00.000Z'))).toEqual({ guard: 1, 'loop-block': 1 })
+    expect(harnessLogPath('/s/2026_abc.jsonl')).toBe('/s/2026_abc/harness.jsonl')
+  })
+})

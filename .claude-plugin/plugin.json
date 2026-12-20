@@ -1,0 +1,6 @@
+{
+  "name": "baton",
+  "version": "0.1.0",
+  "description": "Hands tasks to a local agent (Pi on cortex) as a native Claude Code subagent, and returns its answer, diff and checks as data.",
+  "author": { "name": "r1ckrck" }
+}

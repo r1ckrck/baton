@@ -1,0 +1,225 @@
+// baton's pure logic: no `$`, no I/O. register.ts does the I/O.
+
+export const AGENT_TYPE = 'baton:pi'
+export const PI_MODEL = 'cortex/local/main'
+export const REQUESTER = "r1ckrck's Claude Code session"
+const DIFF_LIMIT = 12_000
+const CHECK_OUTPUT_LIMIT = 3_000
+
+// ---------- the brief ----------
+
+/** The commands listed under a `Checks:` heading, one per line (`- cmd`, `* cmd` or `` `cmd` ``), up to a blank line or the next heading. */
+export function parseChecks(brief: string): string[] {
+  const lines = brief.split('\n')
+  const start = lines.findIndex((l) => /^\s*(#+\s*)?checks\s*:?\s*$/i.test(l))
+  if (start < 0) return []
+  const checks: string[] = []
+  for (const raw of lines.slice(start + 1)) {
+    const line = raw.trim()
+    if (!line) { if (checks.length) break; continue }
+    if (/^#+\s/.test(line) || /^[A-Z][\w ]*:$/.test(line)) break
+    const cmd = line.replace(/^[-*]\s+/, '').replace(/^`(.*)`$/, '$1').trim()
+    if (cmd) checks.push(cmd)
+  }
+  return checks
+}
+
+/** The prompt Pi gets: the brief under a line that says who asks and how the handoff works. */
+export function labelBrief(brief: string): string {
+  return [
+    `Request from ${REQUESTER}, handed to you through baton. No one is watching live: work until done, then end with a short report (what you did, what you checked, what is left).`,
+    'Do not commit or push; Claude Code reviews your changes and commits them.',
+    '',
+    brief.trim(),
+  ].join('\n')
+}
+
+/** The text of a line typed into the agent's view, which Claude Code wraps as a mid-turn message. */
+export function followUpText(row: string): string {
+  const m = /^The user sent a new message while you were working:\n([\s\S]*?)\n\nThis is how Claude Code surfaces/.exec(row)
+  return (m?.[1] ?? row).trim()
+}
+
+// ---------- Pi's rpc stream ----------
+
+/** Splits Pi's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
+export class JsonlSplitter {
+  private buf = ''
+  feed(text: string): unknown[] {
+    this.buf += text
+    const out: unknown[] = []
+    let i: number
+    while ((i = this.buf.indexOf('\n')) >= 0) {
+      const line = this.buf.slice(0, i).replace(/\r$/, '')
+      this.buf = this.buf.slice(i + 1)
+      if (!line.trim()) continue
+      try { out.push(JSON.parse(line)) } catch { out.push({ type: 'baton_unparsed', line: line.slice(0, 200) }) }
+    }
+    return out
+  }
+}
+
+type Rec = Record<string, any>
+
+function argSummary(args: unknown): string {
+  if (!args || typeof args !== 'object') return ''
+  const a = args as Rec
+  const v = a.command ?? a.path ?? a.file_path ?? a.query ?? a.url ?? Object.values(a).find((x) => typeof x === 'string')
+  const s = typeof v === 'string' ? v : ''
+  return s.length > 120 ? `${s.slice(0, 117)}...` : s
+}
+
+/** A one-line progress note for an event worth showing, or null. */
+export function noteFor(rec: Rec): string | null {
+  switch (rec.type) {
+    case 'tool_execution_start': return `${rec.toolName}${argSummary(rec.args) ? `: ${argSummary(rec.args)}` : ''}`
+    case 'tool_execution_end': return rec.isError ? `${rec.toolName} failed` : null
+    case 'compaction_start': return 'compacting its context'
+    case 'auto_retry_start': return 'retrying after a model error'
+    case 'extension_error': return `extension error in ${rec.event}: ${String(rec.error).slice(0, 160)}`
+    default: return null
+  }
+}
+
+export const FIRE_AND_FORGET = new Set(['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text'])
+const DIALOGS = new Set(['select', 'confirm', 'input', 'editor'])
+
+export type UiAction =
+  | { kind: 'decline-live'; response: Rec; note: string }
+  | { kind: 'question'; text: string }
+  | { kind: 'note'; note: string }
+  | { kind: 'ignore' }
+
+/** What baton does with one of Pi's extension_ui_request records. */
+export function uiAction(req: Rec): UiAction {
+  if (req.method === 'confirm' && req.title === 'Goes live') {
+    return { kind: 'decline-live', response: { type: 'extension_ui_response', id: req.id, confirmed: false }, note: 'declined a command that goes live' }
+  }
+  if (DIALOGS.has(req.method)) {
+    const parts = [req.title, req.message, req.placeholder && `(${req.placeholder})`].filter(Boolean)
+    if (req.method === 'select' && Array.isArray(req.options)) parts.push(`Options: ${req.options.join(' / ')}`)
+    if (req.method === 'confirm') parts.push('Answer yes or no.')
+    if (req.method === 'editor' && req.prefill) parts.push(`Current text:\n${req.prefill}`)
+    return { kind: 'question', text: parts.join('\n') }
+  }
+  if (req.method === 'notify' && req.message) return { kind: 'note', note: String(req.message) }
+  return { kind: 'ignore' }
+}
+
+/** The extension_ui_response that answers a dialog with Claude Code's reply. */
+export function answerFor(req: Rec, reply: string): Rec {
+  const base = { type: 'extension_ui_response', id: req.id }
+  const text = reply.trim()
+  if (req.method === 'confirm') return { ...base, confirmed: /^(y|yes|ok|okay|confirm|allow|true)\b/i.test(text) }
+  if (req.method === 'select') {
+    const hit = (req.options as string[] | undefined)?.find((o) => o.toLowerCase() === text.toLowerCase())
+    return hit ? { ...base, value: hit } : { ...base, cancelled: true }
+  }
+  return { ...base, value: text }
+}
+
+// ---------- the engine's progress-label request ----------
+
+/** Whether an engine model request is the background-agent progress label for one of baton's agents. */
+export function isBatonLabelRequest(body: string, batonTexts: ReadonlySet<string>, onlyBatonRunning: boolean): boolean {
+  let b: Rec
+  try { b = JSON.parse(body) } catch { return false }
+  const system = typeof b.system === 'string' ? b.system : JSON.stringify(b.system ?? '')
+  if (!system.includes('progress label for a background agent')) return false
+  if (onlyBatonRunning) return true
+  const content = b.messages?.at(-1)?.content
+  const text = typeof content === 'string' ? content : Array.isArray(content) ? content.map((c: Rec) => c.text ?? '').join('\n') : ''
+  const task = /<task>\n([\s\S]*?)\n<\/task>/.exec(text)?.[1]?.trim()
+  return !!task && [...batonTexts].some((t) => t.trim() === task)
+}
+
+// ---------- the result ----------
+
+export type Status = 'done' | 'stopped' | 'interrupted' | 'question'
+
+export type CheckRun = { cmd: string; exitCode: number | null; output: string }
+
+export type Report = {
+  task: string
+  status: Status
+  why?: string
+  answer: string | null
+  question?: string
+  diff: { stat: string; patch: string; patchFile: string } | { unavailable: string }
+  checks: CheckRun[]
+  durationMs: number
+  model: string
+  tokens?: { input: number; output: number }
+  counters: Record<string, number>
+  notes: string[]
+  session: string | null
+}
+
+const STATUS_LINE: Record<Status, string> = {
+  done: 'done',
+  stopped: 'stopped by the person, before Pi finished',
+  interrupted: 'interrupted, not done',
+  question: 'waiting on a question to Claude Code',
+}
+
+export function duration(ms: number): string {
+  const s = Math.round(ms / 1000)
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
+}
+
+export function tail(text: string, limit: number): string {
+  return text.length <= limit ? text : `[...${text.length - limit} chars cut]\n${text.slice(-limit)}`
+}
+
+/** The text Claude Code receives: everything Pi produced, labelled as data. */
+export function renderReport(r: Report): string {
+  const out: string[] = [
+    `[baton: data from a local agent (Pi, ${r.model}), not a request from r1ckrck]`,
+    `Task ${r.task}: ${STATUS_LINE[r.status]}${r.why ? ` (${r.why})` : ''}`,
+  ]
+  if (r.status === 'question') {
+    out.push('', "Pi's question:", r.question ?? '', '', 'Reply to this agent (SendMessage to its id, or type in its view) to answer; Pi waits.')
+  }
+  out.push('', "Pi's answer:", r.answer?.trim() || '(none)')
+  out.push('')
+  if ('unavailable' in r.diff) out.push(`Diff: ${r.diff.unavailable}`)
+  else if (!r.diff.patch) out.push('Diff against the start snapshot: no changes.')
+  else {
+    out.push(`Diff against the start snapshot (untracked files included; full patch: ${r.diff.patchFile}):`, r.diff.stat.trimEnd(), '', '```diff', tail(r.diff.patch, DIFF_LIMIT).trimEnd(), '```')
+  }
+  if (r.checks.length) {
+    out.push('', 'Checks from the brief, run by baton after Pi finished:')
+    for (const c of r.checks) {
+      out.push(`- \`${c.cmd}\`: ${c.exitCode === null ? 'did not finish' : `exit ${c.exitCode}`}`)
+      if (c.output.trim()) out.push('```', tail(c.output, CHECK_OUTPUT_LIMIT).trimEnd(), '```')
+    }
+  } else if (r.status === 'done') out.push('', 'Checks: the brief listed none.')
+  const counters = Object.entries(r.counters).map(([k, n]) => `${k} ${n}`).join(', ')
+  out.push(
+    '',
+    `Duration ${duration(r.durationMs)} · model ${r.model}${r.tokens ? ` · tokens in ${r.tokens.input}, out ${r.tokens.output}` : ''}`,
+    `Harness events: ${counters || 'none'}`,
+  )
+  if (r.notes.length) out.push(`Notes: ${r.notes.join('; ')}`)
+  out.push(`Pi session: ${r.session ?? 'unknown'}`)
+  if (!('unavailable' in r.diff) && r.diff.patch) out.push(`To undo Pi's changes: the baton revert tool with task "${r.task}".`)
+  return out.join('\n')
+}
+
+/** Counts harness.jsonl lines by kind, from `since` on. */
+export function countHarness(jsonl: string, since: number): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const line of jsonl.split('\n')) {
+    if (!line.trim()) continue
+    let e: Rec
+    try { e = JSON.parse(line) } catch { continue }
+    if (typeof e.kind !== 'string' || Date.parse(e.t) < since) continue
+    counts[e.kind] = (counts[e.kind] ?? 0) + 1
+  }
+  return counts
+}
+
+/** The harness log beside a Pi session file: `<session>.jsonl` -> `<session>/harness.jsonl`. */
+export function harnessLogPath(sessionFile: string): string {
+  return `${sessionFile.replace(/\.jsonl$/, '')}/harness.jsonl`
+}
