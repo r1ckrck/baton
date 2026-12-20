@@ -36,7 +36,7 @@ A later turn of the same agent comes from a line typed in its view, or a SendMes
 
 | Data | Place |
 |---|---|
-| Handoff records | `~/.claude/baton/<task>/`: `brief.md`, `state.json` (what survives a reload), `result.md`, `diff.patch`. The task id is the agent id. |
+| Handoff records | `~/.claude/baton/<task>/`: `brief.md`, `state.json` (what survives a reload), `result.md`, `diff.patch`, `mirror.txt`. The task id is the agent id. |
 | Snapshot | `refs/baton/<task>` in the project's repository |
 | Pi's session and harness log | Pi's own session folder. The path is in the report; counters come from `<session>/harness.jsonl`. |
 
@@ -47,4 +47,4 @@ A later turn of the same agent comes from a line typed in its view, or a SendMes
 - Revert tool `mcp__baton__revert {task}`. It refuses while the handoff runs, or if HEAD moved.
 - Pi's questions go to Claude Code as data; the reply goes back into Pi's dialog.
 - Claude Code's Haiku progress label for a baton agent is refused, and the report counts the refusals.
-- hall: Pi's own roster-pi card in rpc mode. Mirroring brief and result waits on hall and roster (`docs/status.md`).
+- hall: Pi's roster-pi card (rpc mode, named `baton-<task>`) is the handoff's address. After each report, baton mirrors the brief (once, kind `handoff`) and the report (kind `result`, threaded on the brief) with `mcp__roster__send` and `mirror: true`. hall stores them and never delivers them. Mirroring is skipped when roster's send has no `mirror` field (before roster 0.4.8), or when the card isn't in roster's list yet. roster itself refuses a mirror to a hall older than 0.2.0. The outcome goes to `mirror.txt` in the task's records.

@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, PI_MODEL, answerFor, countHarness, followUpText, harnessLogPath,
-  isBatonLabelRequest, labelBrief, noteFor, parseChecks, renderReport, uiAction,
+  addressIn, isBatonLabelRequest, labelBrief, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName, renderReport, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
 import * as snapshot from './snapshot.ts'
@@ -24,6 +24,7 @@ type Saved = {
   session: string | null
   startedAt: number
   status: Status | 'running'
+  mirrorBriefId: string | null
 }
 
 /** A handoff in this load of the module: the saved part plus the live Pi process. */
@@ -54,7 +55,7 @@ const taskDir = (task: string) => `${recordsDir()}/${task}`
 async function save($: any, h: Live): Promise<void> {
   const saved: Saved = {
     task: h.task, agentId: h.agentId, cwd: h.cwd, description: h.description, snap: h.snap, snapError: h.snapError,
-    checks: h.checks, texts: h.texts, session: h.session, startedAt: h.startedAt, status: h.status,
+    checks: h.checks, texts: h.texts, session: h.session, startedAt: h.startedAt, status: h.status, mirrorBriefId: h.mirrorBriefId,
   }
   await $.fs.write(`${taskDir(h.task)}/state.json`, JSON.stringify(saved, null, 2) + '\n')
 }
@@ -91,7 +92,7 @@ async function rpc($: any, h: Live, type: string): Promise<string> {
 
 async function openPi($: any, h: Live): Promise<void> {
   // The name is the Pi card's hall address: one per handoff, so nothing left for it reaches a later session.
-  const argv = [piPath, '--mode', 'rpc', '--model', PI_MODEL, '--name', `baton-${h.task.slice(0, 8)}: ${h.description}`.slice(0, 80)]
+  const argv = [piPath, '--mode', 'rpc', '--model', PI_MODEL, '--name', piName(h.task)]
   if (h.session) argv.push('--session', h.session)
   const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task } })
   h.token = opened.token
@@ -202,13 +203,45 @@ async function finish($: any, h: Live, out: Outcome, answer: string | null, stat
   if (h.labelsRefused) h.notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
   if (out.status !== 'question') closePi($, h)
   await save($, h)
-  return report($, h, out, answer, stats)
+  const text = await report($, h, out, answer, stats)
+  await mirror($, h, text)
+  return text
+}
+
+/** Copies the brief (once) and this report into hall's thread for the Pi card, stored there and never delivered. */
+async function mirror($: any, h: Live, reportText: string): Promise<void> {
+  let outcome: string
+  try {
+    outcome = await mirrorNow($, h, reportText)
+  } catch (err) {
+    outcome = `failed: ${String(err).slice(0, 200)}`
+  }
+  const file = `${taskDir(h.task)}/mirror.txt`
+  const before = await $.fs.read(file).catch(() => '')
+  await $.fs.write(file, `${before}${new Date().toISOString()} ${outcome}\n`)
+}
+
+async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
+  const send = (await $.tool.list()).find((t: Rec) => t.name === 'mcp__roster__send')
+  const notReady = mirrorReady(send?.inputSchema)
+  if (notReady) return `skipped: ${notReady}`
+  const listed = await $.tool.call({ tool: 'mcp__roster__list' })
+  const to = addressIn(String(listed.text ?? ''), piName(h.task))
+  if (!to) return `skipped: no hall card for ${piName(h.task)} yet`
+  if (!h.mirrorBriefId) {
+    const sent = await $.tool.call({ tool: 'mcp__roster__send', to, kind: 'handoff', mirror: true, body: mirrorBody(h.texts[0] ?? '') })
+    h.mirrorBriefId = messageIdOf(String(sent.text ?? ''))
+    if (!h.mirrorBriefId) return `brief not mirrored: ${String(sent.text ?? sent.deny ?? '').slice(0, 200)}`
+    await save($, h)
+  }
+  const sent = await $.tool.call({ tool: 'mcp__roster__send', to, kind: 'result', mirror: true, replyTo: h.mirrorBriefId, body: mirrorBody(reportText) })
+  return `mirrored to ${to}: ${String(sent.text ?? sent.deny ?? '').slice(0, 200)}`
 }
 
 function newSaved(agentId: string, description: string, cwd: string, brief: string): Saved {
   return {
     task: agentId, agentId, cwd, description, snap: null, snapError: null, checks: parseChecks(brief), texts: [brief],
-    session: null, startedAt: Date.now(), status: 'running',
+    session: null, startedAt: Date.now(), status: 'running', mirrorBriefId: null,
   }
 }
 

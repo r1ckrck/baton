@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, answerFor, countHarness, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, addressIn, answerFor, countHarness, messageIdOf, mirrorReady, piName, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -116,5 +116,24 @@ describe('harness counters', () => {
     ].map((l) => JSON.stringify(l)).join('\n') + '\nbroken\n'
     expect(countHarness(lines, Date.parse('2026-12-20T10:01:00.000Z'))).toEqual({ guard: 1, 'loop-block': 1 })
     expect(harnessLogPath('/s/2026_abc.jsonl')).toBe('/s/2026_abc/harness.jsonl')
+  })
+})
+
+describe('hall mirror', () => {
+  test('mirrors only through a roster send that takes the flag', () => {
+    expect(mirrorReady(undefined)).toBe('roster is not loaded')
+    expect(mirrorReady({ properties: { to: {}, body: {} } })).toContain('needs roster 0.4.8')
+    expect(mirrorReady({ properties: { to: {}, body: {}, mirror: { type: 'boolean' } } })).toBe(null)
+  })
+  test('finds the handoff card\'s full address in roster\'s list, and nothing that only starts like it', () => {
+    const name = piName('a1b2c3d4e5f6')
+    expect(name).toBe('baton-a1b2c3d4')
+    const list = 'r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4ff · pi · busy\nr1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4 · pi · busy\nr1ckrck/r1ckrck-mbp/proj/main (you) · claude-code'
+    expect(addressIn(list, name)).toBe('r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4')
+    expect(addressIn('r1ckrck/r1ckrck-mbp/proj/other · pi', name)).toBe(null)
+  })
+  test('reads the message id roster names', () => {
+    expect(messageIdOf('hall: recorded in the thread for x; shown there, never delivered. Message id m-42.')).toBe('m-42')
+    expect(messageIdOf('hall: nothing was sent: this hall does not take mirrors yet')).toBe(null)
   })
 })

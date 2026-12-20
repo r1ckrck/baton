@@ -6,6 +6,36 @@ export const REQUESTER = "r1ckrck's Claude Code session"
 const DIFF_LIMIT = 12_000
 const CHECK_OUTPUT_LIMIT = 3_000
 
+// ---------- hall ----------
+
+const MIRROR_BODY_LIMIT = 30_000
+
+/** Pi's session name, which roster-pi makes its card's name: one hall address per handoff. */
+export const piName = (task: string) => `baton-${task.slice(0, 8)}`
+
+/**
+ * Whether roster's send can mirror: roster 0.4.8 takes `mirror` and sends one only to a hall that stores without
+ * delivering. An older roster would drop the flag and deliver the copy a second time.
+ */
+export function mirrorReady(sendSchema: Record<string, unknown> | undefined): string | null {
+  if (!sendSchema) return 'roster is not loaded'
+  const props = (sendSchema.properties ?? {}) as Record<string, unknown>
+  return 'mirror' in props ? null : "roster's send tool has no mirror field (needs roster 0.4.8)"
+}
+
+/** The full hall address of a card named `name`, from roster's list output (one card per line, address first). */
+export function addressIn(listText: string, name: string): string | null {
+  const m = new RegExp(`(^|\\s)([^\\s/]+/[^\\s/]+/[^\\s/]+/${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?=\\s|$)`, 'm').exec(listText)
+  return m?.[2] ?? null
+}
+
+/** The message id at the end of a roster send result ("... Message id <id>."). */
+export function messageIdOf(sendResult: string): string | null {
+  return /Message id (\S+?)\.?\s*$/.exec(sendResult.trim())?.[1] ?? null
+}
+
+export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? text : `${text.slice(0, MIRROR_BODY_LIMIT)}\n[cut at ${MIRROR_BODY_LIMIT} chars]`)
+
 // ---------- the brief ----------
 
 /** The commands listed under a `Checks:` heading, one per line (`- cmd`, `* cmd` or `` `cmd` ``), up to a blank line or the next heading. */
