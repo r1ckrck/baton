@@ -1,1 +1,2 @@
-# Nothing here goes live. A push stores the work on the private git server; devices install baton from the local folder.
+# A push publishes: origin pushes to git.nesh.studio and to the public GitHub repo the marketplace installs from.
+\bgit(\s+-[Cc]\s+("[^"]*"|'[^']*'|\S+))*\s+push\b

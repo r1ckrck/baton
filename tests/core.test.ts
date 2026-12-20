@@ -15,7 +15,7 @@ describe('brief', () => {
     expect(parseChecks('Checks: make check\n- make lint')).toEqual(['make check', 'make lint'])
   })
   test('labels the brief as the requester\'s, with the handoff rules first', () => {
-    const p = labelBrief('  Goal: x  ')
+    const p = labelBrief('  Goal: x  ', 'r1ckrck')
     expect(p.startsWith("Request from r1ckrck's Claude Code session")).toBe(true)
     expect(p).toContain('Do not commit or push')
     expect(p.endsWith('Goal: x')).toBe(true)
@@ -80,7 +80,7 @@ describe('progress label', () => {
 
 describe('report', () => {
   const base: Report = {
-    task: 'a1', status: 'done', answer: 'All fixed.', diff: { stat: ' a.txt | 2 +-\n', patch: 'diff --git a/a.txt b/a.txt\n-one\n+two\n', patchFile: '/r/a1/diff.patch' },
+    person: 'r1ckrck', task: 'a1', status: 'done', answer: 'All fixed.', diff: { stat: ' a.txt | 2 +-\n', patch: 'diff --git a/a.txt b/a.txt\n-one\n+two\n', patchFile: '/r/a1/diff.patch' },
     checks: [{ cmd: 'npm test', exitCode: 0, output: '42 passed\n' }], durationMs: 125_000, model: 'cortex/local/main',
     tokens: { input: 10, output: 5 }, counters: { guard: 1 }, notes: [], session: '/s/x.jsonl',
   }

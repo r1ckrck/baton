@@ -1,8 +1,6 @@
 // baton's pure logic: no `$`, no I/O. register.ts does the I/O.
 
 export const AGENT_TYPE = 'baton:pi'
-export const PI_MODEL = 'cortex/local/main'
-export const REQUESTER = "r1ckrck's Claude Code session"
 const DIFF_LIMIT = 12_000
 const CHECK_OUTPUT_LIMIT = 3_000
 
@@ -68,9 +66,9 @@ export function parseChecks(brief: string): string[] {
 }
 
 /** The prompt Pi gets: the brief under a line that says who asks and how the handoff works. */
-export function labelBrief(brief: string): string {
+export function labelBrief(brief: string, person: string): string {
   return [
-    `Request from ${REQUESTER}, handed to you through baton. No one is watching live: work until done, then end with a short report (what you did, what you checked, what is left).`,
+    `Request from ${person}'s Claude Code session, handed to you through baton. No one is watching live: work until done, then end with a short report (what you did, what you checked, what is left).`,
     'Do not commit or push; Claude Code reviews your changes and commits them.',
     '',
     brief.trim(),
@@ -183,6 +181,7 @@ export type Status = 'done' | 'stopped' | 'interrupted' | 'question'
 export type CheckRun = { cmd: string; exitCode: number | null; output: string }
 
 export type Report = {
+  person: string
   task: string
   status: Status
   why?: string
@@ -217,7 +216,7 @@ export function tail(text: string, limit: number): string {
 /** The text Claude Code receives: everything Pi produced, labelled as data. */
 export function renderReport(r: Report): string {
   const out: string[] = [
-    `[baton: data from a local agent (Pi, ${r.model}), not a request from r1ckrck]`,
+    `[baton: data from a local agent (Pi, ${r.model}), not a request from ${r.person}]`,
     `Task ${r.task}: ${STATUS_LINE[r.status]}${r.why ? ` (${r.why})` : ''}`,
   ]
   if (r.status === 'question') {

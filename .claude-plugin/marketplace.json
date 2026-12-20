@@ -1,6 +1,0 @@
-{
-  "name": "baton",
-  "description": "baton: hand tasks from Claude Code to a local Pi agent as a native subagent.",
-  "owner": { "name": "r1ckrck" },
-  "plugins": [{ "name": "baton", "source": "./" }]
-}

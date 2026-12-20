@@ -1,0 +1,90 @@
+# baton
+
+A Claude Code mod that hands a task to a local [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) agent as a native Claude Code subagent. Claude Code writes the brief, Pi does the work on a local model, and Claude Code reviews what comes back. The handoff makes no Claude model call.
+
+To Claude Code a handoff is an ordinary background subagent:
+- it has a row in the tasks list under the prompt (arrow down, Enter to open it, Esc back);
+- `x` on the row stops it;
+- a completion notice brings its result into the conversation.
+
+Behind the row, baton runs `pi --mode rpc` in the project and follows it.
+
+## Install
+
+```
+/plugin marketplace add r1ckrck/r1ckrck-claude-mods
+/plugin install baton@r1ckrck-claude-mods
+```
+
+Choose the **user** scope; then start a new session. Update with `claude plugin marketplace update r1ckrck-claude-mods` and `claude plugin update baton@r1ckrck-claude-mods`.
+
+Needs:
+- **Claude Code 2.1.353 or later.** The mod API is early access, and baton depends on how this version runs subagents.
+- **Pi** with a model it can reach: any provider Pi supports. The author runs it with his own Pi package (extensions, a guard, model settings) and a local model server; neither is needed.
+- **git**, for the diff and the revert. Outside a repository the handoff still runs, without either.
+- **roster** (optional, same marketplace): with it, each handoff's brief and result are also recorded in hall, roster's message hub, for viewing.
+
+## Settings
+
+Set them in `/plugin` → baton → configure.
+
+| Setting | Default | Is |
+|---|---|---|
+| Pi | `~/.local/bin/pi` | The pi command baton runs |
+| Model | `cortex/local/main` | The model a handoff runs on, as Pi names it (`provider/model`) |
+| Your name | `r1ckrck` | Who the brief is labelled as coming from |
+
+## Using it
+
+Ask Claude Code to hand something off, or let it decide: the agent type `baton:pi` is listed for it with when to use it. The brief is the Agent call's prompt:
+
+```
+Goal: add a --dry-run flag to scripts/sync.sh
+Key files: scripts/sync.sh, tests/sync.bats
+Decisions so far: dry run prints the rsync command and exits 0
+What to return: what changed and why
+Checks:
+- bats tests/sync.bats
+- shellcheck scripts/sync.sh
+```
+
+What happens:
+1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`. It starts Pi with the brief, labelled as your request. Pi's tool calls show as notes in the agent's view (ctrl+o for the detailed view).
+2. When Pi finishes, baton runs the `Checks:` commands as Claude Code's own Bash calls, under your permission rules. It diffs the tree against the snapshot and returns a report, labelled as data, not as a request from you:
+   - Pi's answer
+   - the diff
+   - each check's output
+   - duration, model and tokens
+   - Pi's harness events
+   - the Pi session file
+3. Claude Code reviews it. It undoes the work with the `revert` tool (`mcp__baton__revert`, with the task id) or sends a follow-up.
+
+| Event | Result |
+|---|---|
+| Pi finishes | `done`, with the full report |
+| You press `x` on the row | `stopped`, with the diff so far |
+| Pi crashes, baton reloads, or Pi refuses the prompt | `interrupted, not done` |
+| Pi asks a question (a dialog) | `waiting on a question`. Claude Code answers by messaging the agent, and Pi carries on. |
+| A line is typed in the agent's view, or Claude Code messages it after it finished | A follow-up prompt to the same Pi session |
+| Pi's guard asks to run a command that goes live | Declined: nobody is watching to approve it |
+
+Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch and the state.
+
+## Limits
+- **One handoff at a time.** A second is refused while one runs. A handoff left waiting on a question is dropped when a new one starts.
+- **The diff and the revert cover the whole working tree.** Edits made in the project while a handoff runs show up as Pi's. Files git ignores are in neither. Revert refuses when HEAD moved, which means something committed.
+- **A typed line can't steer Pi mid-run.** Claude Code holds it until the current run ends, then it becomes the next prompt.
+- **Progress is quiet.** The normal view shows the brief and a spinner; the detailed view (ctrl+o) shows Pi's steps.
+- **Pi runs in the session's project folder**, or the Agent call's `cwd`. Worktree isolation is not supported.
+- **Tested on macOS in the terminal.** Windows and the desktop app are not tested.
+- Claude Code's own small-model call that labels a background agent's progress is refused for baton's agents, so a handoff costs no Claude usage.
+
+## Development
+
+| Check | Command |
+|---|---|
+| Validate | `claude plugin validate .` |
+| Unit tests | `claude plugin test .` and `node --test tests/snapshot.node.ts` |
+| End to end | `python tests/e2e/run.py`: a real Claude Code session, off-screen, against a fake Pi (`tests/fixtures/fake-pi.mjs`). Needs `pexpect` and `pyte`. A test-only mod plays the main model, so it makes no model call. |
+
+How it works: `docs/architecture.md`. Engine facts it relies on: `docs/constraints.md`.

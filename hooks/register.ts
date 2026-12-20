@@ -2,7 +2,7 @@
 // steps by running Pi in rpc mode, so the handoff is a native subagent that costs no Claude usage.
 import type { Register } from 'claude-code'
 import {
-  AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, PI_MODEL, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
+  AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
   isBatonLabelRequest, labelBrief, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName, renderReport, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -43,7 +43,6 @@ type Live = Saved & {
 
 type Outcome = { status: Status; why?: string }
 
-const PI_BIN = '.local/bin/pi' // under HOME; BATON_PI overrides it (tests use a fake Pi)
 const CHECK_TIMEOUT_MS = 10 * 60_000
 const HEARTBEAT_MS = 30_000
 const handoffs = new Map<string, Live>()
@@ -51,7 +50,10 @@ const handoffs = new Map<string, Live>()
 let slot: { agentId: string | null } | null = null
 const spawnCwd = new Map<string, string>()
 let home = ''
+/** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake Pi. */
 let piPath = ''
+let piModel = ''
+let person = ''
 let rpcId = 0
 
 const recordsDir = () => `${home}/.claude/baton`
@@ -122,7 +124,7 @@ async function rpc($: any, h: Live, rec: Rec): Promise<string> {
 }
 
 async function openPi($: any, h: Live): Promise<void> {
-  const argv = [piPath, '--mode', 'rpc', '--model', PI_MODEL, '--name', piName(h.task)]
+  const argv = [piPath, '--mode', 'rpc', '--model', piModel, '--name', piName(h.task)]
   if (h.session) argv.push('--session', h.session)
   const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task } })
   h.token = opened.token
@@ -238,8 +240,8 @@ async function report($: any, h: Live, out: Outcome, answer: string | null, stat
   }
   const harness = h.session ? await $.fs.read(harnessLogPath(h.session)).catch(() => '') : ''
   const text = renderReport({
-    task: h.task, status: out.status, why: out.why, answer, question: h.question?.text,
-    diff, checks: out.status === 'done' ? await runChecks($, h) : [], durationMs: Date.now() - h.runStart, model: PI_MODEL,
+    person, task: h.task, status: out.status, why: out.why, answer, question: h.question?.text,
+    diff, checks: out.status === 'done' ? await runChecks($, h) : [], durationMs: Date.now() - h.runStart, model: piModel,
     tokens: stats?.tokens ? { input: stats.tokens.input, output: stats.tokens.output } : undefined,
     counters: countHarness(harness, h.runStart), notes: h.notes, session: h.session,
   })
@@ -336,7 +338,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
     const followUp = h.briefSent ? followUpText(lastUser) : null
     if (followUp !== null) h.texts.push(lastUser, followUp)
     // A follow-up with no Pi session to resume (lost before Pi named it) starts over with the brief in front.
-    const text = followUp === null ? labelBrief(lastUser) : h.session ? followUp : `${labelBrief(h.texts[0] ?? '')}\n\nFollow-up: ${followUp}`
+    const text = followUp === null ? labelBrief(lastUser, person) : h.session ? followUp : `${labelBrief(h.texts[0] ?? '', person)}\n\nFollow-up: ${followUp}`
     if (!h.token) await openPi($, h)
     const stateId = await rpc($, h, { type: 'get_state' })
     const promptId = await rpc($, h, { type: 'prompt', message: text })
@@ -376,8 +378,8 @@ async function failed($: any, agentId: string, err: unknown): Promise<string> {
 
 function fallbackReport(task: string, why: string): string {
   return renderReport({
-    task, status: 'interrupted', why, answer: null, diff: { unavailable: 'baton failed before a diff' }, checks: [], durationMs: 0,
-    model: PI_MODEL, counters: {}, notes: [], session: null,
+    person, task, status: 'interrupted', why, answer: null, diff: { unavailable: 'baton failed before a diff' }, checks: [], durationMs: 0,
+    model: piModel, counters: {}, notes: [], session: null,
   })
 }
 
@@ -388,12 +390,15 @@ const AGENT_DESCRIPTION = [
   "Don't edit the project while it runs: the diff and the revert cover the whole working tree. One handoff at a time. Run it in the background.",
 ].join(' ')
 
-export const register: Register = (on) => {
+export const register: Register = (on, options) => {
+  const opt = (k: string) => (typeof (options as Rec)[k] === 'string' ? String((options as Rec)[k]).trim() : '')
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     void reportWorker($)
     home = (await $.env.get('HOME')) ?? ''
-    piPath = (await $.env.get('BATON_PI')) || `${home}/${PI_BIN}`
+    piPath = (await $.env.get('BATON_PI')) || opt('piPath').replace(/^~(?=\/|$)/, home) || `${home}/.local/bin/pi`
+    piModel = opt('model') || 'cortex/local/main'
+    person = opt('person') || 'r1ckrck'
     await $.agent.register({
       name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
       tools: [], background: true, omitClaudeMd: true,

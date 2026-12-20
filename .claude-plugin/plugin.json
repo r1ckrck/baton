@@ -1,6 +1,26 @@
 {
   "name": "baton",
-  "version": "0.1.0",
-  "description": "Hands tasks to a local agent (Pi on cortex) as a native Claude Code subagent, and returns its answer, diff and checks as data.",
-  "author": { "name": "r1ckrck" }
+  "version": "0.2.0",
+  "description": "Claude Code hands a task to a local Pi agent as a native subagent, and gets back its answer, diff and checks as data.",
+  "author": { "name": "r1ckrck" },
+  "userConfig": {
+    "piPath": {
+      "type": "string",
+      "title": "Pi",
+      "description": "The pi command baton runs in rpc mode. ~ is your home folder.",
+      "default": "~/.local/bin/pi"
+    },
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "description": "The model Pi runs a handoff on, as Pi names it (provider/model).",
+      "default": "cortex/local/main"
+    },
+    "person": {
+      "type": "string",
+      "title": "Your name",
+      "description": "Who the brief is labelled as coming from, and whom the result is labelled as not coming from.",
+      "default": "r1ckrck"
+    }
+  }
 }
