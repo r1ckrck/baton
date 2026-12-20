@@ -90,7 +90,8 @@ async function rpc($: any, h: Live, type: string): Promise<string> {
 }
 
 async function openPi($: any, h: Live): Promise<void> {
-  const argv = [piPath, '--mode', 'rpc', '--model', PI_MODEL, '--name', `baton: ${h.description}`.slice(0, 80)]
+  // The name is the Pi card's hall address: one per handoff, so nothing left for it reaches a later session.
+  const argv = [piPath, '--mode', 'rpc', '--model', PI_MODEL, '--name', `baton-${h.task.slice(0, 8)}: ${h.description}`.slice(0, 80)]
   if (h.session) argv.push('--session', h.session)
   const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task } })
   h.token = opened.token

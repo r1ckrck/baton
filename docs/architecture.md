@@ -14,7 +14,7 @@ baton makes a Pi run a native Claude Code subagent. It registers the agent type 
 
 1. The model calls Agent with `subagent_type: "baton:pi"`, the brief as `prompt`, `run_in_background: true`.
 2. `agent.spawn`: refused while another handoff is running or waiting on a question. A resume of that same agent passes.
-3. First step: baton takes the snapshot (`refs/baton/<task>`), opens `~/.local/bin/pi --mode rpc --model cortex/local/main --name "baton: <description>"` in the project with `BATON_TASK=<task>`, sends `get_state` and then the labelled brief as `prompt`.
+3. First step: baton takes the snapshot (`refs/baton/<task>`), opens `~/.local/bin/pi --mode rpc --model cortex/local/main --name "baton-<task>: <description>"` (the name is the Pi card's hall address, one per handoff) in the project with `BATON_TASK=<task>`, sends `get_state` and then the labelled brief as `prompt`.
 4. Following Pi:
    - each tool start, tool failure, compaction, retry or notify becomes a notice in the agent's transcript (shown with ctrl+o);
    - a thinking chunk every 30 s at most keeps the step's stream alive;
