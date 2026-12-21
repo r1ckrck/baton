@@ -35,6 +35,12 @@ function finish(text) {
   emit({ type: 'agent_settled', aborted: false })
 }
 
+// Pi streams a reply as deltas inside one assistant message, then runs its tool calls.
+function say(text) {
+  emit({ type: 'message_start', message: { role: 'assistant' } })
+  for (const word of text.split(/(?<= )/)) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: word } })
+}
+
 function ask(req) {
   return new Promise((resolve) => { waiting.set(req.id, resolve); emit({ type: 'extension_ui_request', ...req }) })
 }
@@ -42,6 +48,7 @@ function ask(req) {
 async function run(message) {
   running = true
   emit({ type: 'agent_start' })
+  say('I will read README.md first. ')
   emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'read', args: { path: 'README.md' } })
   const scenario = /SCENARIO:(\w+)(?:=(\d+))?/.exec(message)
   switch (scenario?.[1]) {
@@ -49,6 +56,7 @@ async function run(message) {
       writeFileSync('changed.txt', 'changed by fake pi\n')
       writeFileSync('new.txt', 'new from fake pi\n')
       harness('guard')
+      say('Now I write the two files. ')
       emit({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'write', args: { path: 'new.txt' } })
       return finish('Edited changed.txt and added new.txt.')
     case 'question': {
@@ -70,6 +78,7 @@ async function run(message) {
       let n = 0
       timer = setInterval(() => {
         if (Date.now() >= end) { clearInterval(timer); timer = null; return finish(`Slow run done after ${seconds}s, ${n} steps.`) }
+        say(`Working on step ${n + 1} of the slow run. `)
         emit({ type: 'tool_execution_start', toolCallId: `s${++n}`, toolName: 'bash', args: { command: `step ${n}` } })
       }, 2000)
       return

@@ -232,6 +232,7 @@ def scenario_cancel(s):
 
 
 def scenario_follow_up(s):
+    starts = s.fake_log().count(' start ')
     n = handoff(s, 'Goal: slow SCENARIO:slow=12')
     s.wait_row(r'Async agent launched', 20, n)
     s.key('\x1b[B'); s.key('\x1b[B'); s.key('\r', 2)
@@ -239,8 +240,20 @@ def scenario_follow_up(s):
     s.type('more please SCENARIO:slow=45')
     _, blob = s.wait_row(r'Slow run done after 45s', 90, n + 2)
     print('  follow-up notes: ' + (re.search(r'Notes: [^\\]*', blob) or ['none'])[0], flush=True)
-    assert '--session' in s.fake_log(), 'the follow-up did not resume the Pi session'
+    log = s.fake_log()
+    assert log.count('cmd {"type":"prompt"') >= 2 and 'more please' in log, 'the follow-up never reached Pi'
+    assert log.count(' start ') == starts + 1, 'a message typed mid-run should reach the running Pi, not start another'
     s.to_main()
+
+
+def scenario_follow_up_after(s):
+    n = handoff(s, 'Goal: quick')
+    _, blob = s.wait_row(r'<task-notification>', 60, n)
+    m = len(s.rows())
+    s.type(f'reply: {task_of(blob)} again please')
+    s.wait_row(r'Done: again please', 60, m)
+    log = s.fake_log()
+    assert '--session' in log, 'a message to a finished handoff did not resume its Pi session'
 
 
 def scenario_reload(s):
@@ -309,7 +322,7 @@ def scenario_like_real_nested(s):
 REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested]}
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_question, scenario_live,
-                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_reload]}
+                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload]}
 
 if __name__ == '__main__':
     SCENARIOS.update(REAL)
