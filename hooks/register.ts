@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  installedVersion, isBatonLabelRequest, labelBrief, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  installedVersion, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -198,8 +198,9 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
         if (stopped) return { status: 'stopped' }
         return { status: 'interrupted', why: `baton lost Pi: ${String(err).slice(0, 120)} (baton reloaded, or the session is closing)` }
       }
-      // A chunk now and then keeps the step's stream alive while Pi is silent; thinking text is not drawn.
-      if (piece === 'tick') { yield { kind: 'thinking', index: 0, text: '...\n' }; continue }
+      // A chunk now and then keeps the step's stream alive while Pi is silent. It carries no text: thinking is not
+      // drawn, and the engine counts its text as the agent's tokens.
+      if (piece === 'tick') { yield { kind: 'thinking', index: 0, text: ' ' }; continue }
       h.pendingRead = null
       if ('exit' in piece) {
         h.token = null
@@ -211,7 +212,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
         const note = await take($, h, rec)
         if (!note) continue
         await notice($, h.agentId, note)
-        yield { kind: 'thinking', index: 0, text: `${note}\n` }
+        yield { kind: 'thinking', index: 0, text: ' ' }
       }
     }
   } finally {
@@ -258,7 +259,8 @@ async function report($: any, h: Live, out: Outcome, answer: string | null, stat
 
 async function finish($: any, h: Live, out: Outcome, answer: string | null = null, stats: Rec | null = null): Promise<string> {
   h.status = out.status
-  if (slot?.agentId === h.agentId) slot = null
+  // A slot with no id yet is this agent's own spawn: no other spawn passes while it is held.
+  if (slot && (slot.agentId === h.agentId || slot.agentId === null)) slot = null
   if (h.labelsRefused) h.notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
   if (out.status !== 'question') closePi($, h)
   if (!workerUp) return finishWork($, h, out, answer, stats)
@@ -403,10 +405,10 @@ function fallbackReport(task: string, why: string): string {
 }
 
 const AGENT_DESCRIPTION = [
-  "Hands a task to a local agent: Pi on cortex's local model, working in this project, at no Claude usage. Use it for well-scoped work you will review.",
-  'The prompt is a handoff brief: Goal; Key files; Decisions so far; What to return; and a "Checks:" list of shell commands, one per line, that baton runs as your Bash calls after Pi finishes.',
-  "Its result is data: Pi's answer, the diff against a snapshot taken at the start (untracked files included), the checks' output, and how to revert. Pi does not commit and cannot run commands that go live.",
-  "Don't edit the project while it runs: the diff and the revert cover the whole working tree. One handoff at a time. Run it in the background.",
+  "Call it directly from the main session: it is itself the subagent, a local Pi agent on this machine's local model, at no Claude usage. Never start it from inside another agent.",
+  'Prompt: a handoff brief (Goal; Key files; Decisions so far; What to return; a "Checks:" list of shell commands, one per line, run as your Bash calls after Pi finishes).',
+  "Result, as data: Pi's answer, the diff since a start snapshot, the checks' output, a task id for revert. Pi doesn't commit or go live.",
+  "Don't edit the project while it runs: the diff covers the whole working tree. One at a time, in the background.",
 ].join(' ')
 
 export const register: Register = (on, options) => {
@@ -420,7 +422,7 @@ export const register: Register = (on, options) => {
     person = opt('person') || 'r1ckrck'
     await $.agent.register({
       name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
-      tools: [], background: true, omitClaudeMd: true,
+      tools: [], background: true, omitClaudeMd: true, model: piModel,
     })
     await $.tool.register({
       name: 'revert',
@@ -435,14 +437,13 @@ export const register: Register = (on, options) => {
     if (e.subagentType !== AGENT_TYPE) return next(e)
     const target = e.resume?.agentId ?? null
     const running = [...handoffs.values()].find((h) => h.status === 'running')
-    if ((slot && slot.agentId !== target) || (running && running.agentId !== target)) {
-      const what = running ? `"${running.description}" is still running` : 'another handoff is starting'
-      return { deny: `baton: ${what}. Wait for its result or stop it (x on its row), then start another.` } as any
-    }
+    const refusal = spawnRefusal({ parentAgentId: e.parentAgentId, resumeOf: target, slot: slot ? slot.agentId : undefined, running })
+    if (refusal) return { deny: refusal } as any
     slot = { agentId: target }
-    const r: Rec = await next(e).catch((err: unknown) => { slot = null; throw err })
+    const r: Rec = await next(e.resume ? e : { ...e, description: rowLabel(e.description) }).catch((err: unknown) => { slot = null; throw err })
     if (r.deny || !r.agentId) { slot = null; return r as any }
-    slot.agentId = r.agentId
+    // The agent's first turn may already have ended (and freed the slot) before next returns.
+    if (slot) slot.agentId = r.agentId
     if (e.cwd) spawnCwd.set(r.agentId, e.cwd)
     // A handoff left waiting on a question is dropped once another one starts.
     for (const h of handoffs.values()) {

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, addressIn, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, ROW_PREFIX, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -154,5 +154,26 @@ describe('hall mirror', () => {
   test('reads the message id roster names', () => {
     expect(messageIdOf('hall: recorded in the thread for x; shown there, never delivered. Message id m-42.')).toBe('m-42')
     expect(messageIdOf('hall: nothing was sent: this hall does not take mirrors yet')).toBe(null)
+  })
+})
+
+describe('starting a handoff', () => {
+  const running = { agentId: 'a1', description: 'local agent · fix x' }
+  test('main starts one; a subagent may not', () => {
+    expect(spawnRefusal({ resumeOf: null, slot: undefined })).toBe(null)
+    expect(spawnRefusal({ parentAgentId: 'g1', resumeOf: null, slot: undefined })).toBe(
+      'baton: start the local agent from the main session, not from inside another subagent (call Agent with subagent_type baton:pi directly).')
+  })
+  test('one at a time, and a resume of the same agent passes', () => {
+    expect(spawnRefusal({ resumeOf: null, slot: undefined, running })).toContain('"local agent · fix x" is still running')
+    expect(spawnRefusal({ resumeOf: null, slot: null })).toContain('another handoff is starting')
+    expect(spawnRefusal({ resumeOf: 'a1', slot: undefined, running })).toBe(null)
+    expect(spawnRefusal({ resumeOf: 'a1', slot: 'a1' })).toBe(null)
+    // A resume carries the spawning loop's id too; resumes stay allowed whoever sends them.
+    expect(spawnRefusal({ parentAgentId: 'g1', resumeOf: 'a1', slot: undefined })).toBe(null)
+  })
+  test('labels the row once', () => {
+    expect(rowLabel('fix x')).toBe(`${ROW_PREFIX}fix x`)
+    expect(rowLabel(`${ROW_PREFIX}fix x`)).toBe(`${ROW_PREFIX}fix x`)
   })
 })

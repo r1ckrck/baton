@@ -176,10 +176,20 @@ def scenario_one_at_a_time(s):
 
 def scenario_two_in_one(s):
     n = len(s.rows())
+    started = s.fake_log().count(' start ')
     s.type('twice: Goal: slow SCENARIO:slow=8')
-    _, blob = s.wait_row(r'Async agent launched', 20, n)
-    assert blob.count('Async agent launched') == 1 and ('still running' in blob or 'another handoff is starting' in blob), f'both spawns passed:\n{blob}'
     s.wait_row(r'Slow run done after 8s', 40, n)
+    blobs = ' '.join(r.get('text', '') + json.dumps(r.get('toolResults', [])) for r in s.rows()[n:] if r['what'] == 'main.row')
+    time.sleep(5)
+    assert 'another handoff is starting' in blobs and s.fake_log().count(' start ') == started + 1, f'not exactly one of two spawns ran:\n{blobs[:2000]}'
+
+
+def scenario_nested(s):
+    n = len(s.rows())
+    s.type('wrap: Goal: should not run SCENARIO:edit')
+    _, blob = s.wait_row(r'wrapper got:', 40, n)
+    assert 'start the local agent from the main session, not from inside another subagent' in blob, blob
+    assert 'should not run' not in s.fake_log(), 'Pi started from inside a subagent'
 
 
 def scenario_question(s):
@@ -286,9 +296,19 @@ def scenario_like_real(s):
         print(f'  hall thread (the brief\'s id): {state["mirrorBriefId"]}', flush=True)
 
 
-REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real]}
+def scenario_like_real_nested(s):
+    n = len(s.rows())
+    s.type('Start one general-purpose subagent with the Agent tool, model haiku, run_in_background false, description "e2e wrapper", '
+           'prompt "Call the Agent tool once with subagent_type baton:pi, run_in_background true, description e2e wrapped, '
+           'prompt Goal: should not run SCENARIO:edit. Then report the tool result verbatim and stop." Then reply with what it reported.')
+    _, blob = s.wait_row(r'start the local agent from the main session', 180, n)
+    print(blob[:1200], flush=True)
+    assert 'should not run' not in s.fake_log(), 'Pi started from inside a subagent'
 
-SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_question, scenario_live,
+
+REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested]}
+
+SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_question, scenario_live,
                                          scenario_crash, scenario_cancel, scenario_follow_up, scenario_reload]}
 
 if __name__ == '__main__':

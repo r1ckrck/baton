@@ -3,6 +3,7 @@
 //   reply: <agentId> <text>     calls SendMessage to that agent
 //   revert: <task>              calls baton's revert tool
 //   twice: <brief>              calls Agent twice in one message, as a model may
+//   wrap: <brief>               starts a general-purpose agent that tries to start baton:pi itself (this mod plays it too)
 // starts the matching tool call; every other step answers "ok". Each row main receives is logged to $E2E_LOG/main.jsonl,
 // and each engine model request is logged there too, then refused; with E2E_PASS_MAIN=1 (a session set up like a real one,
 // in auto mode) the requests not made for a subagent go through, since auto mode's own checks need them.
@@ -31,6 +32,8 @@ function callFor(text: string): { name: string; input: Record<string, unknown> }
     const title = (brief.split('\n')[0] ?? '').slice(0, 30)
     return { name: 'Agent', input: { subagent_type: 'baton:pi', description: `e2e ${title}`, prompt: brief, run_in_background: true } }
   }
+  m = /^wrap: ([\s\S]+)$/.exec(text)
+  if (m) return { name: 'Agent', input: { subagent_type: 'general-purpose', description: 'e2e wrapper', prompt: `E2E-WRAP: ${m[1]}`, run_in_background: true } }
   m = /^reply: (\S+) ([\s\S]+)$/.exec(text)
   if (m) return { name: 'SendMessage', input: { to: m[1], message: m[2], summary: 'e2e reply' } }
   m = /^revert: (\S+)$/.exec(text)
@@ -47,7 +50,24 @@ export const register: Register = (on) => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId) return yield* next(e)
+    if (e.agentId) {
+      // The wrapper agent of `wrap:`: its first step calls Agent with baton:pi, its next one reports what came back.
+      const rows = (await $.session.messages({ agentId: e.agentId })) as any[]
+      const first = String(rows.find((r) => r.role === 'user')?.text ?? '')
+      if (!first.startsWith('E2E-WRAP: ')) return yield* next(e)
+      if (e.index === 0) {
+        const input = { subagent_type: 'baton:pi', description: 'e2e wrapped', prompt: first.slice(10), run_in_background: true }
+        yield { kind: 'tool', index: 0, id: `toolu_e2e_wrap_${Date.now()}`, name: 'Agent' }
+        yield { kind: 'input', index: 0, json: JSON.stringify(input) }
+        yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Agent', input }] } as any
+      }
+      const got = JSON.stringify(rows.at(-1)?.toolResults ?? rows.at(-1)?.text ?? '')
+      const text = `wrapper got: ${got}`
+      await $.agent.call({ tool: 'SubagentHandback', input: { message: text }, agentId: e.agentId }).catch(() => null)
+      yield { kind: 'text', index: 0, text }
+      return { turnId: e.turnId, index: e.index, answer: text, toolUses: [] } as any
+    }
     const msgs: any[] = await $.session.messages()
     const last = msgs.at(-1) ?? {}
     await log($, 'main.row', { index: e.index, text: String(last.text ?? ''), toolResults: last.toolResults ?? [] })

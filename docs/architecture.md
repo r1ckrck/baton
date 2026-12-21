@@ -13,8 +13,8 @@ baton makes a Pi run a native Claude Code subagent. It registers the agent type 
 ## A handoff
 
 1. The model calls Agent with `subagent_type: "baton:pi"`, the brief as `prompt`, `run_in_background: true`.
-2. `agent.spawn`: one slot, taken before the spawn goes on, so two calls in one message can't both pass. It is refused while another handoff is running or starting. A resume of that same agent passes. A handoff left waiting on a question is dropped (interrupted) when a new one starts.
-3. First step: baton takes the snapshot (`refs/baton/<task>`), opens `~/.local/bin/pi --mode rpc --model cortex/local/main --name "baton-<task>: <description>"` (the name is the Pi card's hall address, one per handoff) in the project with `BATON_TASK=<task>`, sends `get_state` and then the labelled brief as `prompt`.
+2. `agent.spawn` (`spawnRefusal` in `core.ts`): refused when it comes from inside another agent (`parentAgentId` set) and is not a resume, so only main's own Agent call starts one. The row is relabelled `local agent · <description>`. One slot, taken before the spawn goes on, so two calls in one message can't both pass. It is refused while another handoff is running or starting. A resume of that same agent passes. A handoff left waiting on a question is dropped (interrupted) when a new one starts.
+3. First step: baton takes the snapshot (`refs/baton/<task>`), opens `~/.local/bin/pi --mode rpc --model cortex/local/main --name baton-<task, first 8>` (the name is the Pi card's hall address, one per handoff) in the project with `BATON_TASK=<task>`, sends `get_state` and then the labelled brief as `prompt`.
 4. Following Pi:
    - each tool start, tool failure, compaction, retry or notify becomes a notice in the agent's transcript (shown with ctrl+o);
    - a thinking chunk every 30 s at most keeps the step's stream alive;
@@ -41,7 +41,7 @@ A later turn of the same agent comes from a line typed in its view, or a SendMes
 | Pi's session and harness log | Pi's own session folder. The path is in the report; counters come from `<session>/harness.jsonl`. |
 
 ## Features
-- Native subagent row, view, completion notice and cancel. One handoff at a time.
+- Native subagent row (`baton:pi  local agent · <task>`), view, completion notice and cancel. The agent type carries Pi's model, so the view's header names it, not a Claude model. One handoff at a time, started only from main.
 - Brief labelled as a request from r1ckrck's Claude Code session; report labelled as data.
 - Report: status, Pi's answer, diff against the snapshot (cut at 12 k chars, full patch on disk), the brief's checks with output, duration, model, tokens, harness counters, notes, session path.
 - Revert tool `mcp__baton__revert {task}`. It refuses while this session holds the handoff's Pi, or if HEAD moved. The diff and the revert cover the whole working tree, so edits main makes during a handoff are in them too; ignored files are in neither.

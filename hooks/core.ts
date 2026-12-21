@@ -60,6 +60,33 @@ export function messageIdOf(sendResult: string): string | null {
 
 export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? text : `${text.slice(0, MIRROR_BODY_LIMIT)}\n[cut at ${MIRROR_BODY_LIMIT} chars]`)
 
+// ---------- starting a handoff ----------
+
+export const ROW_PREFIX = 'local agent · '
+
+/**
+ * Why a baton:pi spawn is refused, or null. `parentAgentId` is the loop the spawn happens in (absent: main); `resumeOf`
+ * the agent a resume continues; `slot` the agent holding the one-at-a-time slot (null while one spawns, undefined free).
+ */
+export function spawnRefusal(a: {
+  parentAgentId?: string
+  resumeOf: string | null
+  slot: string | null | undefined
+  running?: { agentId: string; description: string }
+}): string | null {
+  if (a.parentAgentId && !a.resumeOf) {
+    return 'baton: start the local agent from the main session, not from inside another subagent (call Agent with subagent_type baton:pi directly).'
+  }
+  // A slot still spawning (null) is busy for everyone: a new spawn has no agent id to match it.
+  const busy = (a.slot === null || (a.slot !== undefined && a.slot !== a.resumeOf)) || (a.running && a.running.agentId !== a.resumeOf)
+  if (!busy) return null
+  const what = a.running ? `"${a.running.description}" is still running` : 'another handoff is starting'
+  return `baton: ${what}. Wait for its result or stop it (x on its row), then start another.`
+}
+
+/** The row's label in the tasks list: says it is the local agent, once. */
+export const rowLabel = (description: string) => (description.startsWith(ROW_PREFIX) ? description : `${ROW_PREFIX}${description}`)
+
 // ---------- the brief ----------
 
 /** A list item's command: `` `cmd` `` (text after it ignored), or the line without its bullet or number. */

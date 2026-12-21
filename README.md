@@ -3,7 +3,7 @@
 A Claude Code mod that hands a task to a local [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) agent as a native Claude Code subagent. Claude Code writes the brief, Pi does the work on a local model, and Claude Code reviews what comes back. The handoff makes no Claude model call.
 
 To Claude Code a handoff is an ordinary background subagent:
-- it has a row in the tasks list under the prompt (arrow down, Enter to open it, Esc back);
+- it has a row in the tasks list under the prompt, `baton:pi  local agent · <task>` (arrow down, Enter to open it, Esc back);
 - `x` on the row stops it;
 - a completion notice brings its result into the conversation.
 
@@ -71,6 +71,7 @@ What happens:
 Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch and the state.
 
 ## Limits
+- **Started from the main session only.** A handoff started from inside another subagent is refused, so no Claude agent sits between you and Pi.
 - **One handoff at a time.** A second is refused while one runs. A handoff left waiting on a question is dropped when a new one starts.
 - **The diff and the revert cover the whole working tree.** Edits made in the project while a handoff runs show up as Pi's. Files git ignores are in neither. Revert refuses when HEAD moved, which means something committed.
 - **A typed line can't steer Pi mid-run.** Claude Code holds it until the current run ends, then it becomes the next prompt.
