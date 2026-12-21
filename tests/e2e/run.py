@@ -231,6 +231,20 @@ def scenario_cancel(s):
         s.key('x'); s.key('\x1b')
 
 
+def scenario_view(s):
+    n = handoff(s, 'Goal: view SCENARIO:slow=8')
+    s.wait_row(r'Async agent launched', 20, n)
+    s.key('\x1b[B'); s.key('\x1b[B'); s.key('\r', 2)
+    s.wait_screen('Message @baton:pi', 10)
+    s.wait_screen('Slow run done after 8s', 40)
+    time.sleep(2)
+    text = s.text()
+    assert text.count('Slow run done after 8s') == 1, f'Pi\'s final answer shows more than once:\n{text}'
+    assert 'Working on step' in text, f'Pi\'s narration did not stream into the view:\n{text}'
+    assert 'baton - pi (MCP)' in text, 'no row per Pi tool call'
+    s.key('\x1b')
+
+
 def scenario_follow_up(s):
     starts = s.fake_log().count(' start ')
     n = handoff(s, 'Goal: slow SCENARIO:slow=12')
@@ -322,7 +336,7 @@ def scenario_like_real_nested(s):
 REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested]}
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_question, scenario_live,
-                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload]}
+                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view]}
 
 if __name__ == '__main__':
     SCENARIOS.update(REAL)

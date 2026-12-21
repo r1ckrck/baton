@@ -47,6 +47,8 @@ type Live = Saved & {
   unwatch: (() => void) | null
   /** Pi has said something this run, and a new message of it has begun: the view separates the two. */
   said: boolean
+  /** Pi's text since its last tool call, not yet shown. */
+  held: string
   gap: boolean
   question: { req: Rec; text: string } | null
   settled: { aborted: boolean } | null
@@ -226,14 +228,20 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
         if (rec.type === 'message_start' && rec.message?.role === 'assistant') h.gap = true
         const delta = rec.type === 'message_update' && rec.assistantMessageEvent?.type === 'text_delta' ? rec.assistantMessageEvent.delta : null
         if (typeof delta === 'string') {
-          if (rows) yield { kind: 'text', index: 0, text: (h.gap && h.said ? '\n\n' : '') + delta }
+          // Held until a tool call follows: Pi's last words are its answer, which the report carries.
+          if (rows) h.held += (h.gap && h.said ? '\n\n' : '') + delta
           h.gap = false
           h.said = true
           continue
         }
         const note = await take($, h, rec)
         if (!note) continue
-        if (rows && rec.type === 'tool_execution_start') { keepWatch = true; return { row: note } }
+        if (rows && rec.type === 'tool_execution_start') {
+          if (h.held) yield { kind: 'text', index: 0, text: h.held }
+          h.held = ''
+          keepWatch = true
+          return { row: note }
+        }
         await notice($, h.agentId, note)
         continue
       }
@@ -369,7 +377,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const saved = await load($, agentId)
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
-    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, inStep: false, unwatch: null, said: false, gap: false, question: null, settled: null, responses: new Map(), notes: [],
+    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, inStep: false, unwatch: null, said: false, held: '', gap: false, question: null, settled: null, responses: new Map(), notes: [],
     labelsRefused: 0, runStart: Date.now(),
   }
   handoffs.set(agentId, h)
@@ -402,6 +410,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.runStart = Date.now()
   h.said = false
   h.gap = false
+  h.held = ''
   h.notes = []
   h.labelsRefused = 0
   h.settled = null

@@ -28,6 +28,7 @@ let timer = null
 const waiting = new Map()
 
 function finish(text) {
+  say(text)
   running = false
   last = text
   emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }] } })
