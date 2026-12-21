@@ -75,7 +75,7 @@ Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch
 - **One handoff at a time.** A second is refused while one runs. A handoff left waiting on a question is dropped when a new one starts.
 - **The diff and the revert cover the whole working tree.** Edits made in the project while a handoff runs show up as Pi's. Files git ignores are in neither. Revert refuses when HEAD moved, which means something committed.
 - **A typed line can't steer Pi mid-run.** Claude Code holds it until the current run ends, then it becomes the next prompt.
-- **The view follows Pi.** It shows the brief, Pi's text as it writes it, one row per tool call (`baton - step`), and then the report. The tokens the row counts are Pi's words, not Claude usage.
+- **The view follows Pi.** It shows the brief, Pi's text as it writes it, one row per tool call (`baton - pi`), and then the report. The tokens the row counts are Pi's words, not Claude usage.
 - **Pi runs in the session's project folder**, or the Agent call's `cwd`. Worktree isolation is not supported.
 - **Tested on macOS in the terminal.** Windows and the desktop app are not tested.
 - Claude Code's own small-model call that labels a background agent's progress is refused for baton's agents, so a handoff costs no Claude usage.

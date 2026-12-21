@@ -65,7 +65,7 @@ const handoffs = new Map<string, Live>()
 let slot: { agentId: string | null } | null = null
 const spawnCwd = new Map<string, string>()
 const HANDBACK_TOOL = 'SubagentHandback'
-const STEP_TOOL = 'mcp__baton__step' as const
+const STEP_TOOL = 'mcp__baton__pi' as const
 let home = ''
 /** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake Pi. */
 let piPath = ''
@@ -509,8 +509,8 @@ export const register: Register = (on, options) => {
       tools: [STEP_TOOL], background: true, omitClaudeMd: true, model: piModel,
     })
     await $.tool.register({
-      name: 'step',
-      description: 'One step of a baton handoff, shown as a row of the local agent. Only baton calls it; it does nothing.',
+      name: 'pi',
+      description: 'One thing Pi did in a baton handoff, shown as a row of the local agent. Only baton calls it; it does nothing.',
       inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What Pi did in this step.' } }, required: ['text'] },
     })
     await $.tool.register({
@@ -576,7 +576,7 @@ export const register: Register = (on, options) => {
     return { turnId: e.turnId, index: e.index, answer: text, toolUses: [] } as any
   })
 
-  on('tool.call', { tool: /^mcp__baton__step$/ }, async () => ({ result: 'ok' }))
+  on('tool.call', { tool: /^mcp__baton__pi$/ }, async () => ({ result: 'ok' }))
 
   on('tool.call', { tool: 'mcp__baton__revert' }, async ($, e: any) => {
     const task = String(e.task ?? '')
