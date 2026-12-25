@@ -93,11 +93,17 @@ async function run(message) {
       process.stdin.removeAllListeners('end')
       const job = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' })
       // An orphan in a group of its own, outside Pi's tree (as a Git Bash job is on Windows): only running.json finds it.
-      const sh = spawn('sh', ['-c', 'sleep 600 & echo $!'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      // sh prints the orphan's group and its pid as the OS knows it. In Git Bash both come from /proc: there $$ and $!
+      // are Git Bash pids, and node's sh.pid is a Windows one.
+      const line = process.platform === 'win32'
+        ? 'sleep 600 & p=$!; echo $(cat /proc/$p/pgid) $(cat /proc/$p/winpid)'
+        : 'sleep 600 & echo $$ $!'
+      const sh = spawn('sh', ['-c', line], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
       sh.stdout.once('data', (d) => {
-        const orphan = Number(String(d).trim())
+        const [pgid, orphan] = String(d).trim().split(/\s+/).map(Number)
+        const winpid = process.platform === 'win32' ? orphan : null
         mkdirSync(join(harnessDir, 'jobs'), { recursive: true })
-        writeFileSync(join(harnessDir, 'jobs', 'running.json'), JSON.stringify({ pi: process.pid, platform: process.platform, jobs: [{ kind: 'foreground', shell: 'bash', pgid: sh.pid, winpid: null }] }))
+        writeFileSync(join(harnessDir, 'jobs', 'running.json'), JSON.stringify({ pi: process.pid, platform: process.platform, jobs: [{ kind: 'foreground', shell: 'bash', pgid, winpid }] }))
         writeFileSync('stubborn.pids', `${process.pid} ${job.pid} ${orphan}\n`)
       })
       let n = 0
