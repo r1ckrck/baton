@@ -8,6 +8,7 @@
 //   SCENARIO:stubborn  ignores SIGTERM and its closed input; starts a job in a process group of its own, and an orphan
 //                      outside its tree listed in <session>/jobs/running.json (as pi-kit's shell does); writes the
 //                      three pids to stubborn.pids, then works on slowly
+//   SCENARIO:garbled   writes two lines that aren't JSON among its records, then finishes
 //   anything else      finishes at once
 // Logs its life and every command to $FAKE_PI_LOG (default ./fake-pi.log).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -113,6 +114,9 @@ async function run(message) {
       }, 1500)
       return
     }
+    case 'garbled':
+      process.stdout.write('not json at all\n{"half":\n')
+      return finish('Finished after two broken lines.')
     default:
       return finish(`Done: ${message.split('\n').at(-1)}`)
   }

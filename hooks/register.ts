@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  childrenOf, groupOf, homeFrom, parentOf, leftJobs, runningJobsPath, installedVersion, piArgv, piCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  childrenOf, unparsedNote, groupOf, homeFrom, parentOf, leftJobs, runningJobsPath, installedVersion, piArgv, piCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -29,6 +29,8 @@ type Saved = {
   /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for Pi. */
   userRows: number
   lastReport: string | null
+  /** Lines from Pi this run that weren't JSON, which baton can't read and so drops, and the first of them. */
+  unparsed: { count: number; first: string }
 }
 
 /** A handoff in this load of the module: the saved part plus the live Pi process. */
@@ -88,7 +90,7 @@ async function save($: any, h: Live): Promise<void> {
   const saved: Saved = {
     task: h.task, agentId: h.agentId, cwd: h.cwd, description: h.description, snap: h.snap, snapError: h.snapError,
     checks: h.checks, texts: h.texts, briefSent: h.briefSent, session: h.session, status: h.status,
-    mirrorBriefId: h.mirrorBriefId, userRows: h.userRows, lastReport: h.lastReport,
+    mirrorBriefId: h.mirrorBriefId, userRows: h.userRows, lastReport: h.lastReport, unparsed: h.unparsed,
   }
   await $.fs.write(`${taskDir(h.task)}/state.json`, JSON.stringify(saved, null, 2) + '\n')
 }
@@ -288,6 +290,11 @@ function freeSlot(h: Live): void {
 async function take($: any, h: Live, rec: Rec): Promise<string | null> {
   if (rec.type === 'response' && typeof rec.id === 'string') { h.responses.set(rec.id, rec); return null }
   if (rec.type === 'agent_settled') { h.settled = { aborted: !!rec.aborted }; return null }
+  if (rec.type === 'baton_unparsed') {
+    if (!h.unparsed.count) h.unparsed.first = String(rec.line ?? '')
+    h.unparsed.count += 1
+    return null
+  }
   if (rec.type !== 'extension_ui_request') return noteFor(rec)
   const act = uiAction(rec)
   if (act.kind === 'decline-live') { await send($, h, act.response); h.notes.push(act.note); return act.note }
@@ -419,6 +426,7 @@ async function finish($: any, h: Live, out: Outcome, answer: string | null = nul
   h.status = out.status
   h.following = false
   freeSlot(h)
+  if (h.unparsed.count) h.notes.push(unparsedNote(h.unparsed.count, h.unparsed.first))
   if (h.labelsRefused) h.notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
   if (out.status !== 'question') closePi($, h)
   if (!workerUp) return finishWork($, h, out, answer, stats)
@@ -465,7 +473,7 @@ async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
 function newSaved(agentId: string, description: string, cwd: string, brief: string): Saved {
   return {
     task: agentId, agentId, cwd, description, snap: null, snapError: null, checks: parseChecks(brief), texts: [brief],
-    briefSent: false, session: null, status: 'running', mirrorBriefId: null, userRows: 0, lastReport: null,
+    briefSent: false, session: null, status: 'running', mirrorBriefId: null, userRows: 0, lastReport: null, unparsed: { count: 0, first: '' },
   }
 }
 
@@ -478,6 +486,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
     token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, responses: new Map(), notes: [],
     labelsRefused: 0, runStart: Date.now(),
+    unparsed: saved?.unparsed ?? { count: 0, first: '' }, // records from before 0.2.8 have none
   }
   handoffs.set(agentId, h)
   if (!saved) {
@@ -513,6 +522,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.held = ''
   h.notes = []
   h.labelsRefused = 0
+  h.unparsed = { count: 0, first: '' }
   h.settled = null
   h.status = 'running'
   await save($, h)

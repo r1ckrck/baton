@@ -210,6 +210,11 @@ export function followUpText(row: string): string {
 // ---------- Pi's rpc stream ----------
 
 /** Splits Pi's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
+/** The report's note on lines from Pi that weren't JSON: dropped, so rows or results may be missing. */
+export function unparsedNote(count: number, first: string): string {
+  return `dropped ${count} line${count > 1 ? 's' : ''} from Pi that ${count > 1 ? 'weren\'t' : 'wasn\'t'} JSON, so its rows or results may be missing (first: ${JSON.stringify(first.slice(0, 120))})`
+}
+
 export class JsonlSplitter {
   private buf = ''
   feed(text: string): unknown[] {

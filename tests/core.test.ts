@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, ROW_PREFIX, childrenOf, groupOf, parentOf, leftJobs, runningJobsPath, homeFrom, piArgv, piCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, ROW_PREFIX, unparsedNote, childrenOf, groupOf, parentOf, leftJobs, runningJobsPath, homeFrom, piArgv, piCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -225,5 +225,13 @@ describe('jobs pi-kit leaves running', () => {
     expect(leftJobs('')).toEqual([])
     expect(leftJobs('{"jobs":"x"}')).toEqual([])
     expect(runningJobsPath('/s/abc.jsonl')).toBe('/s/abc/jobs/running.json')
+  })
+})
+
+describe('lines from Pi that are not JSON', () => {
+  test('are counted in one note, with the first of them', () => {
+    expect(unparsedNote(1, 'oops')).toBe('dropped 1 line from Pi that wasn\'t JSON, so its rows or results may be missing (first: "oops")')
+    expect(unparsedNote(3, 'x'.repeat(300))).toContain(`dropped 3 lines from Pi that weren't JSON`)
+    expect(unparsedNote(3, 'x'.repeat(300))).toContain(`"${'x'.repeat(120)}"`)
   })
 })

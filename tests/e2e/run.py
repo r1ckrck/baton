@@ -192,6 +192,14 @@ def scenario_nested(s):
     assert 'should not run' not in s.fake_log(), 'Pi started from inside a subagent'
 
 
+def scenario_garbled(s):
+    n = handoff(s, 'Goal: garbled SCENARIO:garbled')
+    _, blob = s.wait_row(r'Finished after two broken lines', 40, n)
+    assert 'dropped 2 lines from Pi that weren\'t JSON' in blob and 'not json at all' in blob, f'no note on the broken lines:\n{blob}'
+    state = json.load(open(os.path.join(RECORDS, task_of(blob), 'state.json')))
+    assert state['unparsed']['count'] == 2, state.get('unparsed')
+
+
 def scenario_question(s):
     n = handoff(s, 'Goal: ask SCENARIO:question')
     _, blob = s.wait_row(r'waiting on a question', 40, n)
@@ -410,7 +418,7 @@ def scenario_like_real_stop(s):
 
 REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested, scenario_like_real_stop]}
 
-SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_question, scenario_live,
+SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_garbled, scenario_question, scenario_live,
                                          scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop]}
 # A stopped agent stays in the task list, which moves the rows later scenarios navigate: these get a session of their own.
 FRESH = {'task_stop'}
