@@ -60,9 +60,49 @@ export function messageIdOf(sendResult: string): string | null {
 
 export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? text : `${text.slice(0, MIRROR_BODY_LIMIT)}\n[cut at ${MIRROR_BODY_LIMIT} chars]`)
 
+// ---------- finding Pi ----------
+
+/** The home folder: HOME, or on Windows, which sets none, USERPROFILE. */
+export const homeFrom = (env: { HOME?: string; USERPROFILE?: string }) => env.HOME || env.USERPROFILE || ''
+
+/** The pi command: BATON_PI, the piPath option (~ is home), else where pi-kit puts it on this platform. */
+export function piCommand(a: { env?: string; option: string; home: string; platform: string }): string {
+  if (a.env) return a.env
+  if (a.option) return a.option.replace(/^~(?=[/\\]|$)/, a.home)
+  return a.platform === 'windows' ? `${a.home}\\bin\\pi.cmd` : `${a.home}/.local/bin/pi`
+}
+
+/**
+ * How to start Pi: a .cmd or .bat on Windows runs under cmd.exe, which Node can't start without a shell. Null when
+ * that path has a space: the engine quotes it, and `cmd /s /c` then strips the wrong quotes.
+ */
+export function piArgv(pi: string, args: string[], platform: string): string[] | null {
+  if (platform !== 'windows' || !/\.(cmd|bat)$/i.test(pi)) return [pi, ...args]
+  return /\s/.test(pi) ? null : ['cmd.exe', '/d', '/s', '/c', pi, ...args]
+}
+
 // ---------- ending Pi ----------
 
-/** Every process under `pid`, from `ps -axo pid=,ppid=` output. */
+/** A process's parent, from `ps -A -o pid=,ppid=,pgid=` output; null if not listed. */
+export function parentOf(ps: string, pid: number): number | null {
+  for (const line of ps.split('\n')) {
+    const [p, pp] = line.trim().split(/\s+/).map(Number)
+    if (p === pid && pp !== undefined && !Number.isNaN(pp)) return pp
+  }
+  return null
+}
+
+/** A process's group, from the same output; null if not listed. */
+export function groupOf(ps: string, pid: number | null): number | null {
+  if (pid === null) return null
+  for (const line of ps.split('\n')) {
+    const [p, , g] = line.trim().split(/\s+/).map(Number)
+    if (p === pid && g !== undefined && !Number.isNaN(g)) return g
+  }
+  return null
+}
+
+/** Every process under `pid`, from `ps -A -o pid=,ppid=[,pgid=]` output. */
 export function childrenOf(ps: string, pid: number): number[] {
   const kids = new Map<number, number[]>()
   for (const line of ps.split('\n')) {
@@ -79,6 +119,21 @@ export function childrenOf(ps: string, pid: number): number[] {
     todo.push(...(kids.get(p) ?? []))
   }
   return out
+}
+
+/** Where pi-kit's shell lists the job groups still running for a Pi session (PI_KIT_STOP_JOBS=1). */
+export const runningJobsPath = (sessionFile: string) => `${sessionFile.replace(/\.jsonl$/, '')}/jobs/running.json`
+
+export type LeftJob = { pgid: number | null; winpid: number | null }
+
+/** The groups in pi-kit's running.json, or none when it is missing or unreadable. */
+export function leftJobs(json: string): LeftJob[] {
+  try {
+    const jobs = (JSON.parse(json).jobs ?? []) as Rec[]
+    return jobs
+      .map((j) => ({ pgid: Number.isInteger(j.pgid) && j.pgid > 1 ? j.pgid : null, winpid: Number.isInteger(j.winpid) && j.winpid > 0 ? j.winpid : null }))
+      .filter((j) => j.pgid !== null || j.winpid !== null)
+  } catch { return [] }
 }
 
 // ---------- starting a handoff ----------

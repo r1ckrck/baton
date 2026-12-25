@@ -5,8 +5,9 @@
 //   SCENARIO:live      asks the guard's "Goes live" confirm, finishes saying what it was told
 //   SCENARIO:crash     exits with code 3 mid-run
 //   SCENARIO:slow=<s>  writes slow.txt, then one tool event every 2 s for <s> seconds (default 60), then finishes
-//   SCENARIO:stubborn  ignores SIGTERM and its closed input, starts a background job in a process group of its own
-//                      (as pi-kit's shell does), writes both pids to stubborn.pids, then works on slowly
+//   SCENARIO:stubborn  ignores SIGTERM and its closed input; starts a job in a process group of its own, and an orphan
+//                      outside its tree listed in <session>/jobs/running.json (as pi-kit's shell does); writes the
+//                      three pids to stubborn.pids, then works on slowly
 //   anything else      finishes at once
 // Logs its life and every command to $FAKE_PI_LOG (default ./fake-pi.log).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -91,7 +92,14 @@ async function run(message) {
       process.on('SIGTERM', () => log('ignored SIGTERM'))
       process.stdin.removeAllListeners('end')
       const job = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' })
-      writeFileSync('stubborn.pids', `${process.pid} ${job.pid}\n`)
+      // An orphan in a group of its own, outside Pi's tree (as a Git Bash job is on Windows): only running.json finds it.
+      const sh = spawn('sh', ['-c', 'sleep 600 & echo $!'], { detached: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      sh.stdout.once('data', (d) => {
+        const orphan = Number(String(d).trim())
+        mkdirSync(join(harnessDir, 'jobs'), { recursive: true })
+        writeFileSync(join(harnessDir, 'jobs', 'running.json'), JSON.stringify({ pi: process.pid, platform: process.platform, jobs: [{ kind: 'foreground', shell: 'bash', pgid: sh.pid, winpid: null }] }))
+        writeFileSync('stubborn.pids', `${process.pid} ${job.pid} ${orphan}\n`)
+      })
       let n = 0
       timer = setInterval(() => {
         say(`Still at it, part ${n + 1}. `)

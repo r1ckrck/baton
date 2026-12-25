@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, ROW_PREFIX, childrenOf, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, ROW_PREFIX, childrenOf, groupOf, parentOf, leftJobs, runningJobsPath, homeFrom, piArgv, piCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -183,5 +183,48 @@ describe('ending Pi', () => {
     const ps = '  1     0\n 100     1\n 101   100\n 102   101\n 200     1\n 103   100\n'
     expect(childrenOf(ps, 100).sort()).toEqual([101, 102, 103])
     expect(childrenOf(ps, 999)).toEqual([])
+  })
+  test('reads a parent and its group, to spare the engine\'s own group', () => {
+    const ps = ' 50  1  50\n 100  50  50\n 101  100  101\n'
+    expect(parentOf(ps, 100)).toBe(50)
+    expect(groupOf(ps, parentOf(ps, 100))).toBe(50)
+    expect(groupOf(ps, 999)).toBe(null)
+    expect(childrenOf(ps, 100)).toEqual([101])
+  })
+})
+
+describe('finding Pi', () => {
+  test('home is HOME, or USERPROFILE where Windows sets no HOME', () => {
+    expect(homeFrom({ HOME: '/Users/r', USERPROFILE: 'C:\\Users\\r' })).toBe('/Users/r')
+    expect(homeFrom({ USERPROFILE: 'C:\\Users\\r' })).toBe('C:\\Users\\r')
+    expect(homeFrom({})).toBe('')
+  })
+  test('pi is BATON_PI, the option with ~ expanded, else the platform default', () => {
+    expect(piCommand({ env: '/x/fake', option: '~/p', home: '/h', platform: 'macos' })).toBe('/x/fake')
+    expect(piCommand({ option: '~/p', home: '/h', platform: 'macos' })).toBe('/h/p')
+    expect(piCommand({ option: '~\\bin\\pi.cmd', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\pi.cmd')
+    expect(piCommand({ option: '', home: '/h', platform: 'macos' })).toBe('/h/.local/bin/pi')
+    expect(piCommand({ option: '', home: '/h', platform: 'linux' })).toBe('/h/.local/bin/pi')
+    expect(piCommand({ option: '', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\pi.cmd')
+  })
+  test('a .cmd starts under cmd.exe on Windows; anything else as it is', () => {
+    expect(piArgv('C:/u/bin/pi.cmd', ['--mode', 'rpc'], 'windows')).toEqual(['cmd.exe', '/d', '/s', '/c', 'C:/u/bin/pi.cmd', '--mode', 'rpc'])
+    expect(piArgv('C:/u/bin/pi.exe', ['--mode'], 'windows')).toEqual(['C:/u/bin/pi.exe', '--mode'])
+    expect(piArgv('/h/.local/bin/pi', ['--mode'], 'macos')).toEqual(['/h/.local/bin/pi', '--mode'])
+    expect(piArgv('C:/Users/John Doe/bin/pi.cmd', ['--mode'], 'windows')).toBe(null)
+  })
+})
+
+describe('jobs pi-kit leaves running', () => {
+  test('reads pgids and Windows pids from running.json, and nothing from a bad file', () => {
+    const doc = JSON.stringify({ pi: 9, platform: 'win32', jobs: [
+      { kind: 'foreground', shell: 'bash', pgid: 4100, winpid: null },
+      { kind: 'background', shell: 'powershell', n: 2, pgid: null, winpid: 7700 },
+      { kind: 'background', shell: 'bash', n: 3, pgid: 1, winpid: null },
+    ] })
+    expect(leftJobs(doc)).toEqual([{ pgid: 4100, winpid: null }, { pgid: null, winpid: 7700 }])
+    expect(leftJobs('')).toEqual([])
+    expect(leftJobs('{"jobs":"x"}')).toEqual([])
+    expect(runningJobsPath('/s/abc.jsonl')).toBe('/s/abc/jobs/running.json')
   })
 })

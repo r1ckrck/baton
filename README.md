@@ -30,7 +30,7 @@ Set them in `/plugin` → baton → configure.
 
 | Setting | Default | Is |
 |---|---|---|
-| Pi | `~/.local/bin/pi` | The pi command baton runs |
+| Pi | `~/.local/bin/pi` (`~/bin/pi.cmd` on Windows) | The pi command baton runs |
 | Model | `cortex/local/main` | The model a handoff runs on, as Pi names it (`provider/model`) |
 | Your name | `r1ckrck` | Who the brief is labelled as coming from |
 

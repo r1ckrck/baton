@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  childrenOf, installedVersion, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  childrenOf, groupOf, homeFrom, parentOf, leftJobs, runningJobsPath, installedVersion, piArgv, piCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -77,6 +77,8 @@ let home = ''
 let piPath = ''
 let piModel = ''
 let platform = ''
+/** Git Bash, where pi-kit's shell runs on Windows: Git for Windows' own install, else a per-user one. */
+let gitBash = ''
 let person = ''
 let rpcId = 0
 
@@ -114,7 +116,8 @@ function gitIo($: any, cwd: string): snapshot.Io {
 type ReportJob = { stop?: boolean; run: number; h: Live; out: Outcome; answer: string | null; stats: Rec | null; resolve: (text: string) => void; reject: (err: unknown) => void }
 const reportJobs: ReportJob[] = []
 /** Pi processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
-const piEnds: { token: string; pid: number | null; now: boolean }[] = []
+type PiEnd = { token: string; pid: number | null; session: string | null; now: boolean }
+const piEnds: PiEnd[] = []
 let wakeWorker: (() => void) | null = null
 let workerUp = false
 
@@ -122,7 +125,7 @@ async function reportWorker($: any): Promise<void> {
   workerUp = true
   for (;;) {
     const end = piEnds.shift()
-    if (end) { void endPi($, end.token, end.pid, end.now); continue }
+    if (end) { void endPi($, end); continue }
     const job = reportJobs.shift()
     if (!job) { await new Promise<void>((resolve) => { wakeWorker = resolve }); wakeWorker = null; continue }
     const h = job.h
@@ -133,7 +136,7 @@ async function reportWorker($: any): Promise<void> {
     if (job.stop) {
       if (h.token) await send($, h, { type: 'abort' }).catch(() => {})
       const pi = takePi(h)
-      if (pi) await endPi($, pi.token, pi.pid, true)
+      if (pi) await endPi($, { ...pi, now: true })
       h.following = false
     }
     await finishWork($, h, job.out, job.answer, job.stats).then(job.resolve, job.reject)
@@ -143,31 +146,72 @@ async function reportWorker($: any): Promise<void> {
 const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.after(ms, () => resolve()) })
 
 /**
- * Ends a Pi for certain. Its tree is read first, while the engine still holds Pi (jobs pi-kit's shell starts sit in
- * process groups of their own, so only their parent finds them); then its input is closed. A Pi that has not exited
- * after the grace (none for a stop) gets SIGTERM, to its group and its tree, and SIGKILL 2 s later: Pi handles SIGTERM
- * with a graceful shutdown that can hang mid-run. A Pi that exited by itself is left with its token closed, so no pid
- * it once had is signalled after it may have been reused.
+ * Ends a Pi for certain. Its tree is read first, while the engine still holds Pi (jobs in process groups of their own
+ * are found only by their parent); then its input is closed, which starts pi-kit's own stop of the jobs it started
+ * (PI_KIT_STOP_JOBS). A Pi still there after the grace (none for a stop, but on Windows, where a signal ends Pi before
+ * any cleanup) gets SIGTERM and SIGKILL 2 s later, to its group and tree (taskkill on Windows). Last, the groups that
+ * pi-kit still lists as running are ended: Git Bash jobs that taskkill misses on Windows. A Pi that exited by itself is
+ * not signalled by pid, so no pid it once had is hit after reuse.
  */
-async function endPi($: any, token: string, pid: number | null, now: boolean): Promise<void> {
-  const tree = pid && platform !== 'windows' ? await descendants($, pid) : []
+async function endPi($: any, end: PiEnd): Promise<void> {
+  const { token, pid, session } = end
+  const windows = platform === 'windows'
+  const ps = pid && !windows ? await processTable($) : ''
+  const tree = pid && ps ? childrenOf(ps, pid) : []
+  // The engine's own group (Pi's parent's): never signalled, whatever a job list says.
+  const engineGroup = pid && ps ? groupOf(ps, parentOf(ps, pid)) : null
   await $.process.end({ token }).catch(() => {})
-  if (!now) await wait($, PI_EXIT_GRACE_MS)
-  const alive = await $.process.signal({ token, signal: 'SIGTERM', to: 'group' }).then(() => true, () => false)
-  if (alive) {
-    if (tree.length) await $.process.run(['kill', '-TERM', ...tree.map(String)]).catch(() => {})
-    await wait($, PI_KILL_AFTER_MS)
-    if (pid && platform === 'windows') await $.process.run(['taskkill', '/T', '/F', '/PID', String(pid)]).catch(() => {})
-    if (tree.length) await $.process.run(['kill', '-KILL', ...tree.map(String)]).catch(() => {})
-    await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
+  if (!end.now || windows) await wait($, PI_EXIT_GRACE_MS)
+  if (windows) {
+    // No groups, and a signal ends cmd.exe at once, after which taskkill can no longer walk from it to Pi: tree first.
+    // Only signals TERM and KILL exist there, so `tasklist` says whether that pid is still Pi's cmd.exe (not a reuse).
+    const listed: Rec = pid ? await $.process.run(['tasklist', '/NH', '/FI', `PID eq ${pid}`, '/FI', 'IMAGENAME eq cmd.exe']).catch(() => ({})) : {}
+    if (pid && String(listed.stdout ?? '').includes(String(pid))) await $.process.run(['taskkill', '/T', '/F', '/PID', String(pid)]).catch(() => {})
+  } else {
+    const alive = await $.process.signal({ token, signal: 'SIGTERM', to: 'group' }).then(() => true, () => false)
+    if (alive) {
+      if (tree.length) await $.process.run(['kill', '-TERM', ...tree.map(String)]).catch(() => {})
+      await wait($, PI_KILL_AFTER_MS)
+      if (tree.length) await $.process.run(['kill', '-KILL', ...tree.map(String)]).catch(() => {})
+      await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
+    }
   }
   await $.process.close({ token }).catch(() => {})
+  if (session) await endLeftJobs($, session, engineGroup)
 }
 
-/** Every process under `pid`, from one `ps` read. */
-async function descendants($: any, pid: number): Promise<number[]> {
-  const ran: Rec = await $.process.run(['ps', '-A', '-o', 'pid=,ppid=']).catch(() => ({}))
-  return childrenOf(String(ran.stdout ?? ''), pid)
+/**
+ * Ends the job groups pi-kit's shell still lists for a Pi session, then removes the list, so a later run never acts on
+ * an old one: SIGTERM, then SIGKILL a second later (KILL first leaves an `npm run` server listening). On Windows through
+ * Git Bash, whose groups taskkill can't see; a job with a Windows pid alone (PowerShell), or one whose Git Bash call
+ * failed, by taskkill. "No such process" (exit 1) is the normal answer for a group already gone.
+ */
+async function endLeftJobs($: any, session: string, engineGroup: number | null): Promise<void> {
+  const file = runningJobsPath(session)
+  const jobs = leftJobs(await $.fs.read(file).catch(() => '')).filter((j) => j.pgid === null || j.pgid !== engineGroup)
+  await $.fs.remove(file).catch(() => {})
+  const groups = jobs.flatMap((j) => (j.pgid ? [`-${j.pgid}`] : []))
+  const windows = platform === 'windows'
+  let bashFailed = false
+  const kill = async (sig: string) => {
+    if (!groups.length) return
+    if (!windows) { await $.process.run(['kill', `-${sig}`, '--', ...groups]).catch(() => {}); return }
+    // Git Bash takes the command from an env var, as Pi runs it: passed as an argument it exits 127 here.
+    const ran: Rec | null = await $.process.run([gitBash, '-c', 'eval "$PI_BASH_COMMAND"'], { env: { PI_BASH_COMMAND: `kill -${sig} -- ${groups.join(' ')}` } }).catch(() => null)
+    if (!ran || ran.exitCode > 1) bashFailed = true
+  }
+  await kill('TERM')
+  if (groups.length) await wait($, 1_000)
+  await kill('KILL')
+  if (windows) {
+    for (const j of jobs) if (j.winpid && (!j.pgid || bashFailed)) await $.process.run(['taskkill', '/T', '/F', '/PID', String(j.winpid)]).catch(() => {})
+  }
+}
+
+/** The process table, `pid ppid pgid` per line. */
+async function processTable($: any): Promise<string> {
+  const ran: Rec = await $.process.run(['ps', '-A', '-o', 'pid=,ppid=,pgid=']).catch(() => ({}))
+  return String(ran.stdout ?? '')
 }
 
 /** Marks a handoff stopped from outside its steps and has the worker stop Pi and write the report. */
@@ -204,9 +248,14 @@ async function rpc($: any, h: Live, rec: Rec): Promise<string> {
 
 async function openPi($: any, h: Live): Promise<void> {
   h.queue = []
-  const argv = [piPath, '--mode', 'rpc', '--model', piModel, '--name', piName(h.task)]
-  if (h.session) argv.push('--session', h.session)
-  const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task } })
+  const args = ['--mode', 'rpc', '--model', piModel, '--name', piName(h.task)]
+  if (h.session) args.push('--session', h.session)
+  const argv = piArgv(piPath, args, platform)
+  if (!argv) throw new Error(`the Pi path "${piPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
+  // A list left by an earlier run of this session would name groups that may since belong to something else.
+  if (h.session) await $.fs.remove(runningJobsPath(h.session)).catch(() => {})
+  // PI_KIT_STOP_JOBS: pi-kit's shell stops the jobs it started when Pi ends, and lists the live ones for baton.
+  const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task, PI_KIT_STOP_JOBS: '1' } })
   h.token = opened.token
   h.pid = opened.pid ?? null
   h.split = new JsonlSplitter()
@@ -214,9 +263,9 @@ async function openPi($: any, h: Live): Promise<void> {
 }
 
 /** Takes Pi off the handoff: nothing of baton's reads or writes it after this. */
-function takePi(h: Live): { token: string; pid: number | null } | null {
+function takePi(h: Live): { token: string; pid: number | null; session: string | null } | null {
   if (!h.token) return null
-  const pi = { token: h.token, pid: h.pid }
+  const pi = { token: h.token, pid: h.pid, session: h.session }
   h.token = null
   h.pendingRead = null
   return pi
@@ -561,10 +610,15 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const out = await next(e)
     void reportWorker($)
-    home = (await $.env.get('HOME')) ?? ''
-    piPath = (await $.env.get('BATON_PI')) || opt('piPath').replace(/^~(?=\/|$)/, home) || `${home}/.local/bin/pi`
-    piModel = opt('model') || 'cortex/local/main'
+    home = homeFrom({ HOME: (await $.env.get('HOME')) ?? undefined, USERPROFILE: (await $.env.get('USERPROFILE')) ?? undefined })
     platform = String((await $.session.info()).platform ?? '')
+    if (platform === 'windows') {
+      const local = (await $.env.get('LOCALAPPDATA')) ?? ''
+      const machine = 'C:\\Program Files\\Git\\bin\\bash.exe'
+      gitBash = (await $.fs.exists(machine).catch(() => false)) || !local ? machine : `${local}\\Programs\\Git\\bin\\bash.exe`
+    }
+    piPath = piCommand({ env: (await $.env.get('BATON_PI')) ?? undefined, option: opt('piPath'), home, platform })
+    piModel = opt('model') || 'cortex/local/main'
     person = opt('person') || 'r1ckrck'
     await $.agent.register({
       name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
