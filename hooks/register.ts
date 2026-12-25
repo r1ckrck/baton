@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  installedVersion, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  childrenOf, installedVersion, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -41,10 +41,11 @@ type Live = Saved & {
   queue: Rec[]
   /** True between a step that ended at a Pi tool call and the step that follows it. */
   following: boolean
-  /** A `follow` is running; false between steps. */
-  inStep: boolean
-  /** Removes the abort watch that outlives a step ended at a Pi tool call. */
-  unwatch: (() => void) | null
+  /** Pi's process id, for its tree at a stop. */
+  pid: number | null
+  /** This handoff's runs, counted, and the last one reported: one report per run. */
+  run: number
+  reportedRun: number
   /** Pi has said something this run, and a new message of it has begun: the view separates the two. */
   said: boolean
   /** Pi's text since its last tool call, not yet shown. */
@@ -62,6 +63,9 @@ type Outcome = { status: Status; why?: string }
 
 const CHECK_TIMEOUT_MS = 10 * 60_000
 const HEARTBEAT_MS = 30_000
+/** After its input closes, how long Pi gets to exit by itself; then SIGTERM, and SIGKILL after the second wait. */
+const PI_EXIT_GRACE_MS = 3_000
+const PI_KILL_AFTER_MS = 2_000
 const handoffs = new Map<string, Live>()
 /** The handoff the one-at-a-time rule holds the slot for, from its spawn until its turn ends; agentId null while it spawns. */
 let slot: { agentId: string | null } | null = null
@@ -72,6 +76,7 @@ let home = ''
 /** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake Pi. */
 let piPath = ''
 let piModel = ''
+let platform = ''
 let person = ''
 let rpcId = 0
 
@@ -106,26 +111,71 @@ function gitIo($: any, cwd: string): snapshot.Io {
  * Reports are built by a worker that session.start starts with its own `$`, which outlives any one hook: a stopped
  * step's `$`, and a timer started from it, reject every call, so a stopped handoff could not report its diff.
  */
-type ReportJob = { stop?: boolean; h: Live; out: Outcome; answer: string | null; stats: Rec | null; resolve: (text: string) => void; reject: (err: unknown) => void }
+type ReportJob = { stop?: boolean; run: number; h: Live; out: Outcome; answer: string | null; stats: Rec | null; resolve: (text: string) => void; reject: (err: unknown) => void }
 const reportJobs: ReportJob[] = []
+/** Pi processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
+const piEnds: { token: string; pid: number | null; now: boolean }[] = []
 let wakeWorker: (() => void) | null = null
 let workerUp = false
 
 async function reportWorker($: any): Promise<void> {
   workerUp = true
   for (;;) {
+    const end = piEnds.shift()
+    if (end) { void endPi($, end.token, end.pid, end.now); continue }
     const job = reportJobs.shift()
     if (!job) { await new Promise<void>((resolve) => { wakeWorker = resolve }); wakeWorker = null; continue }
-    // Stopped between two steps, where no step's `$` is left: the worker, whose `$` outlives them, stops Pi first.
+    const h = job.h
+    // One report per run: a second (a stop heard twice) or one for a run since replaced is dropped.
+    if (job.run !== h.run || h.reportedRun === job.run) { job.resolve(h.lastReport ?? ''); continue }
+    h.reportedRun = job.run
+    // A handoff whose agent was stopped outside a step: Pi ends first, so the diff is what Pi left.
     if (job.stop) {
-      void send($, job.h, { type: 'abort' }).catch(() => {})
-      closePi($, job.h)
-      job.h.status = 'stopped'
-      job.h.following = false
-      if (slot?.agentId === job.h.agentId) slot = null
+      if (h.token) await send($, h, { type: 'abort' }).catch(() => {})
+      const pi = takePi(h)
+      if (pi) await endPi($, pi.token, pi.pid, true)
+      h.following = false
     }
-    await finishWork($, job.h, job.out, job.answer, job.stats).then(job.resolve, job.reject)
+    await finishWork($, h, job.out, job.answer, job.stats).then(job.resolve, job.reject)
   }
+}
+
+const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.after(ms, () => resolve()) })
+
+/**
+ * Ends a Pi for certain. Its tree is read first, while the engine still holds Pi (jobs pi-kit's shell starts sit in
+ * process groups of their own, so only their parent finds them); then its input is closed. A Pi that has not exited
+ * after the grace (none for a stop) gets SIGTERM, to its group and its tree, and SIGKILL 2 s later: Pi handles SIGTERM
+ * with a graceful shutdown that can hang mid-run. A Pi that exited by itself is left with its token closed, so no pid
+ * it once had is signalled after it may have been reused.
+ */
+async function endPi($: any, token: string, pid: number | null, now: boolean): Promise<void> {
+  const tree = pid && platform !== 'windows' ? await descendants($, pid) : []
+  await $.process.end({ token }).catch(() => {})
+  if (!now) await wait($, PI_EXIT_GRACE_MS)
+  const alive = await $.process.signal({ token, signal: 'SIGTERM', to: 'group' }).then(() => true, () => false)
+  if (alive) {
+    if (tree.length) await $.process.run(['kill', '-TERM', ...tree.map(String)]).catch(() => {})
+    await wait($, PI_KILL_AFTER_MS)
+    if (pid && platform === 'windows') await $.process.run(['taskkill', '/T', '/F', '/PID', String(pid)]).catch(() => {})
+    if (tree.length) await $.process.run(['kill', '-KILL', ...tree.map(String)]).catch(() => {})
+    await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
+  }
+  await $.process.close({ token }).catch(() => {})
+}
+
+/** Every process under `pid`, from one `ps` read. */
+async function descendants($: any, pid: number): Promise<number[]> {
+  const ran: Rec = await $.process.run(['ps', '-A', '-o', 'pid=,ppid=']).catch(() => ({}))
+  return childrenOf(String(ran.stdout ?? ''), pid)
+}
+
+/** Marks a handoff stopped from outside its steps and has the worker stop Pi and write the report. */
+function stopHandoff(h: Live, why?: string): void {
+  h.status = 'stopped'
+  freeSlot(h)
+  reportJobs.push({ stop: true, run: h.run, h, out: { status: 'stopped', why }, answer: null, stats: null, resolve: () => {}, reject: () => {} })
+  wakeWorker?.()
 }
 
 async function finishWork($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
@@ -158,18 +208,32 @@ async function openPi($: any, h: Live): Promise<void> {
   if (h.session) argv.push('--session', h.session)
   const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task } })
   h.token = opened.token
+  h.pid = opened.pid ?? null
   h.split = new JsonlSplitter()
   h.pendingRead = null
 }
 
-/** Ends Pi in order (stdin closed), and kills it if it hasn't gone 5 s later. */
-function closePi($: any, h: Live): void {
-  if (!h.token) return
-  const token = h.token
+/** Takes Pi off the handoff: nothing of baton's reads or writes it after this. */
+function takePi(h: Live): { token: string; pid: number | null } | null {
+  if (!h.token) return null
+  const pi = { token: h.token, pid: h.pid }
   h.token = null
   h.pendingRead = null
-  void $.process.end({ token }).catch(() => {})
-  $.clock.after(5_000, () => { void $.process.close({ token }).catch(() => {}) })
+  return pi
+}
+
+/** Lets go of Pi; the worker, whose `$` outlives this hook, makes sure it ends (at once when `now`, for a stop). */
+function closePi($: any, h: Live, now = false): void {
+  const pi = takePi(h)
+  if (!pi) return
+  if (!workerUp) { void $.process.close({ token: pi.token }).catch(() => {}); return }
+  piEnds.push({ ...pi, now })
+  wakeWorker?.()
+}
+
+/** Frees the one-at-a-time slot if this handoff holds it; one with no id yet is this agent's own spawn. */
+function freeSlot(h: Live): void {
+  if (slot && (slot.agentId === h.agentId || slot.agentId === null)) slot = null
 }
 
 /** Takes in one of Pi's records; returns a progress note to show, if any. */
@@ -200,23 +264,14 @@ type Row = { row: string }
  */
 async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolean, rows = false): AsyncGenerator<any, Outcome | Row | null> {
   let stopped = false
-  let keepWatch = false
-  h.unwatch?.()
-  h.inStep = true
   const onAbort = () => {
     stopped = true
     if (!h.token) return
-    if (!h.inStep) {
-      reportJobs.push({ h, out: { status: 'stopped' }, answer: null, stats: null, stop: true, resolve: () => {}, reject: () => {} })
-      wakeWorker?.()
-      return
-    }
     void send($, h, { type: 'abort' }).catch(() => {})
-    closePi($, h)
+    closePi($, h, true)
   }
   if (signal.aborted) onAbort()
   else signal.addEventListener('abort', onAbort, { once: true })
-  const off = () => signal.removeEventListener('abort', onAbort)
   try {
     for (;;) {
       if (stopped) return { status: 'stopped' }
@@ -239,7 +294,6 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
         if (rows && rec.type === 'tool_execution_start') {
           if (h.held) yield { kind: 'text', index: 0, text: h.held }
           h.held = ''
-          keepWatch = true
           return { row: note }
         }
         await notice($, h.agentId, note)
@@ -272,9 +326,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
       yield { kind: 'thinking', index: 2, text: ' ' }
     }
   } finally {
-    h.inStep = false
-    if (keepWatch) h.unwatch = off
-    else off()
+    signal.removeEventListener('abort', onAbort)
   }
 }
 
@@ -318,13 +370,12 @@ async function report($: any, h: Live, out: Outcome, answer: string | null, stat
 async function finish($: any, h: Live, out: Outcome, answer: string | null = null, stats: Rec | null = null): Promise<string> {
   h.status = out.status
   h.following = false
-  // A slot with no id yet is this agent's own spawn: no other spawn passes while it is held.
-  if (slot && (slot.agentId === h.agentId || slot.agentId === null)) slot = null
+  freeSlot(h)
   if (h.labelsRefused) h.notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
   if (out.status !== 'question') closePi($, h)
   if (!workerUp) return finishWork($, h, out, answer, stats)
   return new Promise((resolve, reject) => {
-    reportJobs.push({ h, out, answer, stats, resolve, reject })
+    reportJobs.push({ run: h.run, h, out, answer, stats, resolve, reject })
     wakeWorker?.()
   })
 }
@@ -377,7 +428,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const saved = await load($, agentId)
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
-    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, inStep: false, unwatch: null, said: false, held: '', gap: false, question: null, settled: null, responses: new Map(), notes: [],
+    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, responses: new Map(), notes: [],
     labelsRefused: 0, runStart: Date.now(),
   }
   handoffs.set(agentId, h)
@@ -408,6 +459,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.userRows = users.length
   h.lastReport = null
   h.runStart = Date.now()
+  h.run += 1
   h.said = false
   h.gap = false
   h.held = ''
@@ -512,6 +564,7 @@ export const register: Register = (on, options) => {
     home = (await $.env.get('HOME')) ?? ''
     piPath = (await $.env.get('BATON_PI')) || opt('piPath').replace(/^~(?=\/|$)/, home) || `${home}/.local/bin/pi`
     piModel = opt('model') || 'cortex/local/main'
+    platform = String((await $.session.info()).platform ?? '')
     person = opt('person') || 'r1ckrck'
     await $.agent.register({
       name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
@@ -534,6 +587,15 @@ export const register: Register = (on, options) => {
   on('agent.spawn', async ($, e, next) => {
     if (e.subagentType !== AGENT_TYPE) return next(e)
     const target = e.resume?.agentId ?? null
+    // A record counts as running only while its agent does; one whose agent ended unseen is stopped and said once.
+    const agents = await $.agent.list()
+    for (const h of handoffs.values()) {
+      if (h.status !== 'running') continue
+      const agent = agents.find((a) => a.id === h.agentId)
+      if (agent && ['pending', 'running', 'waiting'].includes(agent.status)) continue
+      stopHandoff(h, 'its agent ended without a report from baton')
+      await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `baton: "${h.description}" had ended unseen; Pi is stopped and its record marked stopped (diff and revert: task ${h.task}).` }] } }).catch(() => {})
+    }
     const running = [...handoffs.values()].find((h) => h.status === 'running')
     const refusal = spawnRefusal({ parentAgentId: e.parentAgentId, resumeOf: target, slot: slot ? slot.agentId : undefined, running })
     if (refusal) return { deny: refusal } as any
@@ -614,6 +676,14 @@ export const register: Register = (on, options) => {
     if (!isBatonLabelRequest(body, texts, onlyBaton)) return next(e)
     for (const h of handoffs.values()) if (h.status === 'running') h.labelsRefused += 1
     return { deny: 'baton: no progress label for a local agent' } as any
+  })
+
+  // A run that ends while its handoff still runs was stopped outside a step (during baton's row tool, say): Pi too.
+  on('turn.complete', async ($, e, next) => {
+    const r = await next(e)
+    const h = e.agentId ? handoffs.get(e.agentId) : undefined
+    if (h?.status === 'running') stopHandoff(h, e.isAborted ? undefined : 'its run ended before Pi finished')
+    return r
   })
 
   // Session end: Pi goes with the session; the record says interrupted, since no one is left to tell.

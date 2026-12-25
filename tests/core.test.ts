@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, ROW_PREFIX, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, ROW_PREFIX, childrenOf, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -175,5 +175,13 @@ describe('starting a handoff', () => {
   test('labels the row once', () => {
     expect(rowLabel('fix x')).toBe(`${ROW_PREFIX}fix x`)
     expect(rowLabel(`${ROW_PREFIX}fix x`)).toBe(`${ROW_PREFIX}fix x`)
+  })
+})
+
+describe('ending Pi', () => {
+  test('finds every process under Pi, at any depth, and nothing else', () => {
+    const ps = '  1     0\n 100     1\n 101   100\n 102   101\n 200     1\n 103   100\n'
+    expect(childrenOf(ps, 100).sort()).toEqual([101, 102, 103])
+    expect(childrenOf(ps, 999)).toEqual([])
   })
 })

@@ -22,7 +22,7 @@ baton is a Claude Code plugin that lets Claude Code hand tasks to local agents (
 ## Working here
 
 - Stack: TypeScript on Claude Code's mod API (skill `plugin-authoring`), as roster uses it.
-- Check: `claude plugin validate .` · Tests: `claude plugin test .`, `node --test tests/snapshot.node.ts`, and `python tests/e2e/run.py [scenario…]` (about 4 min; needs `pexpect` and `pyte` in a scratch venv, never global; no model calls). Before a release, also `E2E_LIKE_REAL=1 python tests/e2e/run.py like_real` (r1ckrck's configuration, a few small Claude turns for main).
+- Check: `claude plugin validate .` · Tests: `claude plugin test .`, `node --test tests/snapshot.node.ts`, and `python tests/e2e/run.py [scenario…]` (about 4 min; needs `pexpect` and `pyte` in a scratch venv, never global; no model calls). Before a release, also `E2E_LIKE_REAL=1 python tests/e2e/run.py like_real like_real_nested like_real_stop` (r1ckrck's configuration, a few small Claude turns for main).
 - Run it in a test session only: `claude --plugin-dir .`. Set `BATON_PI=<path>` to use another Pi (the fake).
 - Real Pi reaches cortex, which pi-kit's scored suites share: ask pi-kit for a gap first (`docs/constraints.md`).
 - Installed from the `r1ckrck-claude-mods` marketplace (its entry points at the public GitHub repo). A release bumps `version` in `.claude-plugin/plugin.json` in the release commit (installs are cached by version; no tags). Devices take it with `claude plugin marketplace update r1ckrck-claude-mods` and `claude plugin update baton@r1ckrck-claude-mods`.

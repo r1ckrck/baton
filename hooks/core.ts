@@ -60,6 +60,27 @@ export function messageIdOf(sendResult: string): string | null {
 
 export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? text : `${text.slice(0, MIRROR_BODY_LIMIT)}\n[cut at ${MIRROR_BODY_LIMIT} chars]`)
 
+// ---------- ending Pi ----------
+
+/** Every process under `pid`, from `ps -axo pid=,ppid=` output. */
+export function childrenOf(ps: string, pid: number): number[] {
+  const kids = new Map<number, number[]>()
+  for (const line of ps.split('\n')) {
+    const [p = 0, pp = NaN] = line.trim().split(/\s+/).map(Number)
+    if (!p || Number.isNaN(pp)) continue
+    kids.set(pp, [...(kids.get(pp) ?? []), p])
+  }
+  const out: number[] = []
+  const todo = [...(kids.get(pid) ?? [])]
+  while (todo.length) {
+    const p = todo.shift()!
+    if (out.includes(p)) continue
+    out.push(p)
+    todo.push(...(kids.get(p) ?? []))
+  }
+  return out
+}
+
 // ---------- starting a handoff ----------
 
 export const ROW_PREFIX = 'local agent · '

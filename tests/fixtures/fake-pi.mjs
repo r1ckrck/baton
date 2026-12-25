@@ -5,9 +5,12 @@
 //   SCENARIO:live      asks the guard's "Goes live" confirm, finishes saying what it was told
 //   SCENARIO:crash     exits with code 3 mid-run
 //   SCENARIO:slow=<s>  writes slow.txt, then one tool event every 2 s for <s> seconds (default 60), then finishes
+//   SCENARIO:stubborn  ignores SIGTERM and its closed input, starts a background job in a process group of its own
+//                      (as pi-kit's shell does), writes both pids to stubborn.pids, then works on slowly
 //   anything else      finishes at once
 // Logs its life and every command to $FAKE_PI_LOG (default ./fake-pi.log).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -82,6 +85,18 @@ async function run(message) {
         say(`Working on step ${n + 1} of the slow run. `)
         emit({ type: 'tool_execution_start', toolCallId: `s${++n}`, toolName: 'bash', args: { command: `step ${n}` } })
       }, 2000)
+      return
+    }
+    case 'stubborn': {
+      process.on('SIGTERM', () => log('ignored SIGTERM'))
+      process.stdin.removeAllListeners('end')
+      const job = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' })
+      writeFileSync('stubborn.pids', `${process.pid} ${job.pid}\n`)
+      let n = 0
+      timer = setInterval(() => {
+        say(`Still at it, part ${n + 1}. `)
+        emit({ type: 'tool_execution_start', toolCallId: `b${++n}`, toolName: 'bash', args: { command: `part ${n}` } })
+      }, 1500)
       return
     }
     default:

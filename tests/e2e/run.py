@@ -245,6 +245,61 @@ def scenario_view(s):
     s.key('\x1b')
 
 
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def stopped_report(task, timeout=30):
+    # Pi ends before the report is written, so the record follows a few seconds after.
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            state = json.load(open(os.path.join(RECORDS, task, 'state.json')))
+            result = open(os.path.join(RECORDS, task, 'result.md')).read()
+            if state['status'] == 'stopped' and 'stopped by the person' in result and 'stubborn.pids' in result:
+                return True
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(1)
+    return False
+
+
+def scenario_task_stop(s):
+    # TaskStop lands outside a step (the engine refuses the agent's next tool call); a Pi that ignores SIGTERM and a
+    # background job in its own process group must still end, the stop must be reported, and a new handoff must start.
+    flag = os.path.join(s.logs, 'slow-rows')
+    open(flag, 'w').close()
+    n = handoff(s, 'Goal: stuck SCENARIO:stubborn')
+    _, blob = s.wait_row(r'Async agent launched', 20, n)
+    task = re.search(r'agentId: (\w+)', blob).group(1)
+    pids_file = os.path.join(s.proj, 'stubborn.pids')
+    end = time.time() + 10
+    while not os.path.exists(pids_file) and time.time() < end:
+        time.sleep(0.5)
+    pids = [int(p) for p in open(pids_file).read().split()]
+    time.sleep(5)
+    m = len(s.rows())
+    s.type(f'stop: {task}')
+    s.wait_row(r'Successfully stopped', 20, m)
+    end = time.time() + 20
+    while any(alive(p) for p in pids) and time.time() < end:
+        time.sleep(0.5)
+    left = [p for p in pids if alive(p)]
+    for p in left:
+        os.kill(p, 9)
+    assert not left, f'still running after the stop: {left} (Pi, its job)'
+    os.remove(flag)
+    assert stopped_report(task), f'no stopped record with its diff for {task}'
+    k = handoff(s, 'Goal: next one')
+    _, blob = s.wait_row(r'Async agent launched|still running', 20, k)
+    assert 'Async agent launched' in blob, f'the next handoff was refused:\n{blob[:600]}'
+    s.wait_row(r'Done: Goal: next one', 30, k)
+
+
 def scenario_follow_up(s):
     starts = s.fake_log().count(' start ')
     n = handoff(s, 'Goal: slow SCENARIO:slow=12')
@@ -333,10 +388,34 @@ def scenario_like_real_nested(s):
     assert 'should not run' not in s.fake_log(), 'Pi started from inside a subagent'
 
 
-REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested]}
+def scenario_like_real_stop(s):
+    # The stop as r1ckrck's sessions make it: auto mode, a real main calling TaskStop while Pi works on.
+    s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:pi", run_in_background true, description "e2e stuck", '
+           'prompt "Goal: stuck SCENARIO:stubborn". Then reply only: started.')
+    pids_file = os.path.join(s.proj, 'stubborn.pids')
+    end = time.time() + 120
+    while not os.path.exists(pids_file) and time.time() < end:
+        time.sleep(1)
+    pids = [int(p) for p in open(pids_file).read().split()]
+    time.sleep(8)
+    task = sorted(os.listdir(RECORDS), key=lambda d: os.path.getmtime(os.path.join(RECORDS, d)))[-1]
+    s.type(f'Stop the background agent {task} with the TaskStop tool now. Reply only: stopped.')
+    end = time.time() + 90
+    while any(alive(p) for p in pids) and time.time() < end:
+        time.sleep(1)
+    left = [p for p in pids if alive(p)]
+    for p in left:
+        os.kill(p, 9)
+    assert not left, f'still running after the stop: {left} (Pi, its job)'
+    assert stopped_report(task), f'no stopped record with its diff for {task}'
+
+
+REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested, scenario_like_real_stop]}
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_question, scenario_live,
-                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view]}
+                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop]}
+# A stopped agent stays in the task list, which moves the rows later scenarios navigate: these get a session of their own.
+FRESH = {'task_stop'}
 
 if __name__ == '__main__':
     SCENARIOS.update(REAL)
@@ -346,7 +425,14 @@ if __name__ == '__main__':
     try:
         for name in names:
             try:
-                extra = SCENARIOS[name](s)
+                if name in FRESH:
+                    own = Session()
+                    try:
+                        extra = SCENARIOS[name](own)
+                    finally:
+                        own.close()
+                else:
+                    extra = SCENARIOS[name](s)
                 print(f'PASS {name}', flush=True)
                 if extra:
                     print(extra[:2000], flush=True)

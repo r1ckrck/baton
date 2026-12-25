@@ -3,6 +3,7 @@
 //   reply: <agentId> <text>     calls SendMessage to that agent
 //   revert: <task>              calls baton's revert tool
 //   twice: <brief>              calls Agent twice in one message, as a model may
+//   stop: <task>                calls TaskStop on it
 //   wrap: <brief>               starts a general-purpose agent that tries to start baton:pi itself (this mod plays it too)
 // starts the matching tool call; every other step answers "ok". Each row main receives is logged to $E2E_LOG/main.jsonl,
 // and each engine model request is logged there too, then refused; with E2E_PASS_MAIN=1 (a session set up like a real one,
@@ -36,6 +37,8 @@ function callFor(text: string): { name: string; input: Record<string, unknown> }
   if (m) return { name: 'Agent', input: { subagent_type: 'general-purpose', description: 'e2e wrapper', prompt: `E2E-WRAP: ${m[1]}`, run_in_background: true } }
   m = /^reply: (\S+) ([\s\S]+)$/.exec(text)
   if (m) return { name: 'SendMessage', input: { to: m[1], message: m[2], summary: 'e2e reply' } }
+  m = /^stop: (\S+)$/.exec(text)
+  if (m) return { name: 'TaskStop', input: { task_id: m[1] } }
   m = /^revert: (\S+)$/.exec(text)
   if (m) return { name: 'mcp__baton__revert', input: { task: m[1] } }
   return null
@@ -46,6 +49,13 @@ export const register: Register = (on) => {
     const dir = await $.env.get('E2E_LOG')
     logFile = dir ? `${dir}/main.jsonl` : ''
     passMain = (await $.env.get('E2E_PASS_MAIN')) === '1'
+    return next(e)
+  })
+
+  // While $E2E_LOG/slow-rows exists, baton's row tool takes 4 s, as auto mode's check makes it take in a real session:
+  // a stop then lands between two of the agent's steps.
+  on('tool.call', { tool: /^mcp__baton__pi$/ }, async ($, e, next) => {
+    if (logFile && (await $.fs.exists(logFile.replace(/main\.jsonl$/, 'slow-rows')))) await new Promise<void>((resolve) => { $.clock.after(4_000, () => resolve()) })
     return next(e)
   })
 
