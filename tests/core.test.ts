@@ -189,7 +189,6 @@ describe('ending Pi', () => {
     expect(parentOf(ps, 100)).toBe(50)
     expect(groupOf(ps, parentOf(ps, 100))).toBe(50)
     expect(groupOf(ps, 999)).toBe(null)
-    expect(childrenOf(ps, 100)).toEqual([101])
   })
 })
 

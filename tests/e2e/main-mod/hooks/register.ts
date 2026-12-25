@@ -6,13 +6,11 @@
 //   stop: <task>                calls TaskStop on it
 //   wrap: <brief>               starts a general-purpose agent that tries to start baton:pi itself (this mod plays it too)
 // starts the matching tool call; every other step answers "ok". Each row main receives is logged to $E2E_LOG/main.jsonl,
-// and each engine model request is logged there too, then refused; with E2E_PASS_MAIN=1 (a session set up like a real one,
-// in auto mode) the requests not made for a subagent go through, since auto mode's own checks need them.
+// and each engine model request is logged there too, then refused.
 import type { Register } from 'claude-code'
 
 const rows: string[] = []
 let logFile = ''
-let passMain = false
 
 async function log($: any, what: string, data: Record<string, unknown>) {
   rows.push(JSON.stringify({ t: new Date().toISOString(), what, ...data }))
@@ -48,7 +46,6 @@ export const register: Register = (on) => {
   on('session.start', async ($, e, next) => {
     const dir = await $.env.get('E2E_LOG')
     logFile = dir ? `${dir}/main.jsonl` : ''
-    passMain = (await $.env.get('E2E_PASS_MAIN')) === '1'
     return next(e)
   })
 
@@ -104,8 +101,7 @@ export const register: Register = (on) => {
       head = `${b.model} system=${system.slice(0, 300)} last=${JSON.stringify(b.messages?.at(-1) ?? '').slice(0, 200)}`
     } catch {}
     const forAgent = body.includes('cc_is_subagent=true')
-    await log($, 'model.request', { label: body.includes('progress label'), forAgent, passed: passMain && !forAgent, head })
-    if (passMain && !forAgent) return next(e)
+    await log($, 'model.request', { label: body.includes('progress label'), forAgent, head })
     return { deny: 'e2e: no model calls' } as any
   })
 }

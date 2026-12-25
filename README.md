@@ -68,7 +68,7 @@ What happens:
 | A line is typed in the agent's view, or Claude Code messages it after it finished | A follow-up prompt to the same Pi session |
 | Pi's guard asks to run a command that goes live | Declined: nobody is watching to approve it |
 
-Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch and the state.
+Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch, the state and the hall mirror's outcome.
 
 ## Limits
 - **Started from the main session only.** A handoff started from inside another subagent is refused, so no Claude agent sits between you and Pi.

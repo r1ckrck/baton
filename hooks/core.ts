@@ -24,7 +24,7 @@ export function mirrorReady(send: { name: string; inputSchema?: Record<string, u
   return versionAtLeast(rosterVersion, '0.4.8') ? null : `roster ${rosterVersion} has no mirror (needs 0.4.8)`
 }
 
-export function versionAtLeast(v: string, min: string): boolean {
+function versionAtLeast(v: string, min: string): boolean {
   const parts = (x: string) => (x.match(/\d+/g) ?? []).slice(0, 3).map(Number)
   const a = parts(v)
   const b = parts(min)
@@ -32,7 +32,7 @@ export function versionAtLeast(v: string, min: string): boolean {
   return true
 }
 
-/** roster's version in Claude Code's installed_plugins.json, or null. */
+/** A plugin's version in Claude Code's installed_plugins.json, or null. */
 export function installedVersion(json: string, plugin: string): string | null {
   try {
     const plugins = (JSON.parse(json).plugins ?? {}) as Record<string, { version?: string }[] | { version?: string }>
@@ -83,33 +83,30 @@ export function piArgv(pi: string, args: string[], platform: string): string[] |
 
 // ---------- ending Pi ----------
 
-/** A process's parent, from `ps -A -o pid=,ppid=,pgid=` output; null if not listed. */
+/** `ps -A -o pid=,ppid=,pgid=` output as rows; a missing column reads as NaN. */
+function psRows(ps: string): { pid: number; ppid: number; pgid: number }[] {
+  return ps.split('\n').flatMap((line) => {
+    const [pid = 0, ppid = NaN, pgid = NaN] = line.trim().split(/\s+/).map(Number)
+    return pid ? [{ pid, ppid, pgid }] : []
+  })
+}
+
+/** A process's parent; null if not listed. */
 export function parentOf(ps: string, pid: number): number | null {
-  for (const line of ps.split('\n')) {
-    const [p, pp] = line.trim().split(/\s+/).map(Number)
-    if (p === pid && pp !== undefined && !Number.isNaN(pp)) return pp
-  }
-  return null
+  const row = psRows(ps).find((r) => r.pid === pid)
+  return row && !Number.isNaN(row.ppid) ? row.ppid : null
 }
 
-/** A process's group, from the same output; null if not listed. */
+/** A process's group; null if not listed. */
 export function groupOf(ps: string, pid: number | null): number | null {
-  if (pid === null) return null
-  for (const line of ps.split('\n')) {
-    const [p, , g] = line.trim().split(/\s+/).map(Number)
-    if (p === pid && g !== undefined && !Number.isNaN(g)) return g
-  }
-  return null
+  const row = pid === null ? undefined : psRows(ps).find((r) => r.pid === pid)
+  return row && !Number.isNaN(row.pgid) ? row.pgid : null
 }
 
-/** Every process under `pid`, from `ps -A -o pid=,ppid=[,pgid=]` output. */
+/** Every process under `pid`. */
 export function childrenOf(ps: string, pid: number): number[] {
   const kids = new Map<number, number[]>()
-  for (const line of ps.split('\n')) {
-    const [p = 0, pp = NaN] = line.trim().split(/\s+/).map(Number)
-    if (!p || Number.isNaN(pp)) continue
-    kids.set(pp, [...(kids.get(pp) ?? []), p])
-  }
+  for (const r of psRows(ps)) if (!Number.isNaN(r.ppid)) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r.pid])
   const out: number[] = []
   const todo = [...(kids.get(pid) ?? [])]
   while (todo.length) {
@@ -124,7 +121,7 @@ export function childrenOf(ps: string, pid: number): number[] {
 /** Where pi-kit's shell lists the job groups still running for a Pi session (PI_KIT_STOP_JOBS=1). */
 export const runningJobsPath = (sessionFile: string) => `${sessionFile.replace(/\.jsonl$/, '')}/jobs/running.json`
 
-export type LeftJob = { pgid: number | null; winpid: number | null }
+type LeftJob = { pgid: number | null; winpid: number | null }
 
 /** The groups in pi-kit's running.json, or none when it is missing or unreadable. */
 export function leftJobs(json: string): LeftJob[] {
@@ -254,7 +251,7 @@ export function noteFor(rec: Rec): string | null {
 export const FIRE_AND_FORGET = new Set(['notify', 'setStatus', 'setWidget', 'setTitle', 'set_editor_text'])
 const DIALOGS = new Set(['select', 'confirm', 'input', 'editor'])
 
-export type UiAction =
+type UiAction =
   | { kind: 'decline-live'; response: Rec; note: string }
   | { kind: 'question'; text: string }
   | { kind: 'note'; note: string }
@@ -333,12 +330,12 @@ const STATUS_LINE: Record<Status, string> = {
   question: 'waiting on a question to Claude Code',
 }
 
-export function duration(ms: number): string {
+function duration(ms: number): string {
   const s = Math.round(ms / 1000)
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`
 }
 
-export function tail(text: string, limit: number): string {
+function tail(text: string, limit: number): string {
   return text.length <= limit ? text : `[...${text.length - limit} chars cut]\n${text.slice(-limit)}`
 }
 

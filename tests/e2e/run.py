@@ -316,13 +316,13 @@ def scenario_follow_up(s):
 
 
 def scenario_follow_up_after(s):
+    resumed = s.fake_log().count('--session')
     n = handoff(s, 'Goal: quick')
     _, blob = s.wait_row(r'<task-notification>', 60, n)
     m = len(s.rows())
     s.type(f'reply: {task_of(blob)} again please')
     s.wait_row(r'Done: again please', 60, m)
-    log = s.fake_log()
-    assert '--session' in log, 'a message to a finished handoff did not resume its Pi session'
+    assert s.fake_log().count('--session') > resumed, 'a message to a finished handoff did not resume its Pi session'
 
 
 def scenario_reload(s):
@@ -367,8 +367,6 @@ def scenario_like_real(s):
     # Where hand-back is on, the notice only points at the report, which arrives as the agent's own message.
     _, blob = s.wait_row(r'not a request from r1ckrck', 30, n)
     print(note[:600] + '\n' + blob[:2500], flush=True)
-    rec = os.path.join(RECORDS, task_of(blob), 'mirror.txt')
-    print('  mirror: ' + (open(rec).read().strip() if os.path.exists(rec) else 'none'), flush=True)
     assert 'not a request from r1ckrck' in blob and ': done' in blob and '+new from fake pi' in blob, f'the report did not reach main:\n{blob}'
     mirror = open(os.path.join(RECORDS, task_of(blob), 'mirror.txt')).read()
     print('  mirror: ' + mirror.strip(), flush=True)
@@ -428,20 +426,18 @@ if __name__ == '__main__':
                 if name in FRESH:
                     own = Session()
                     try:
-                        extra = SCENARIOS[name](own)
+                        SCENARIOS[name](own)
                     finally:
                         own.close()
                 else:
-                    extra = SCENARIOS[name](s)
+                    SCENARIOS[name](s)
                 print(f'PASS {name}', flush=True)
-                if extra:
-                    print(extra[:2000], flush=True)
             except AssertionError as err:
                 failed += 1
                 print(f'FAIL {name}: {err}', flush=True)
                 print(s.text(), flush=True)
         models = [r for r in s.rows() if r['what'] == 'model.request']
-        agent = [r for r in models if 'cc_is_subagent=true' in r['head']]
+        agent = [r for r in models if r.get('forAgent')]
         print(f'model requests that reached the e2e guard: {len(models)}, {len(agent)} for a subagent '
               f'({sum(r["label"] for r in agent)} progress labels); main\'s own (session titles) are not baton\'s', flush=True)
         for r in agent:

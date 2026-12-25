@@ -24,7 +24,6 @@ type Saved = {
   texts: string[]
   briefSent: boolean
   session: string | null
-  startedAt: number
   status: Status | 'running'
   mirrorBriefId: string | null
   /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for Pi. */
@@ -71,7 +70,7 @@ const handoffs = new Map<string, Live>()
 let slot: { agentId: string | null } | null = null
 const spawnCwd = new Map<string, string>()
 const HANDBACK_TOOL = 'SubagentHandback'
-const STEP_TOOL = 'mcp__baton__pi' as const
+const ROW_TOOL = 'mcp__baton__pi' as const
 let home = ''
 /** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake Pi. */
 let piPath = ''
@@ -88,7 +87,7 @@ const taskDir = (task: string) => `${recordsDir()}/${task}`
 async function save($: any, h: Live): Promise<void> {
   const saved: Saved = {
     task: h.task, agentId: h.agentId, cwd: h.cwd, description: h.description, snap: h.snap, snapError: h.snapError,
-    checks: h.checks, texts: h.texts, briefSent: h.briefSent, session: h.session, startedAt: h.startedAt, status: h.status,
+    checks: h.checks, texts: h.texts, briefSent: h.briefSent, session: h.session, status: h.status,
     mirrorBriefId: h.mirrorBriefId, userRows: h.userRows, lastReport: h.lastReport,
   }
   await $.fs.write(`${taskDir(h.task)}/state.json`, JSON.stringify(saved, null, 2) + '\n')
@@ -303,7 +302,7 @@ async function take($: any, h: Live, rec: Rec): Promise<string | null> {
   return null
 }
 
-const tick = ($: any, ms: number) => new Promise<'tick'>((resolve) => { $.clock.after(ms, () => resolve('tick')) })
+const tick = ($: any, ms: number) => wait($, ms).then(() => 'tick' as const)
 
 type Row = { row: string }
 
@@ -466,7 +465,7 @@ async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
 function newSaved(agentId: string, description: string, cwd: string, brief: string): Saved {
   return {
     task: agentId, agentId, cwd, description, snap: null, snapError: null, checks: parseChecks(brief), texts: [brief],
-    briefSent: false, session: null, startedAt: Date.now(), status: 'running', mirrorBriefId: null, userRows: 0, lastReport: null,
+    briefSent: false, session: null, status: 'running', mirrorBriefId: null, userRows: 0, lastReport: null,
   }
 }
 
@@ -488,7 +487,6 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   return h
 }
 
-/** One turn of a baton agent: start, continue or answer Pi, follow it to an outcome, and return the report. */
 /** The person's typed lines in an agent's conversation: user rows with text, not the engine's reminders. */
 async function typedRows($: any, agentId: string): Promise<string[]> {
   const rows = (await $.session.messages({ agentId })) as unknown
@@ -496,6 +494,7 @@ async function typedRows($: any, agentId: string): Promise<string[]> {
   return (rows as Rec[]).filter((r) => r.role === 'user').map((r) => String(r.text ?? '').trim()).filter((t) => t && !t.startsWith('<system-reminder'))
 }
 
+/** One turn of a baton agent: start, continue or answer Pi, follow it to an outcome, and return the report. */
 async function* turn($: any, agentId: string, description: string, cwd: string, signal: AbortSignal): AsyncGenerator<any, Row | string> {
   const users = await typedRows($, agentId)
   const lastUser = users.at(-1) ?? ''
@@ -622,12 +621,12 @@ export const register: Register = (on, options) => {
     person = opt('person') || 'r1ckrck'
     await $.agent.register({
       name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
-      tools: [STEP_TOOL], background: true, omitClaudeMd: true, model: piModel,
+      tools: [ROW_TOOL], background: true, omitClaudeMd: true, model: piModel,
     })
     await $.tool.register({
       name: 'pi',
       description: 'One thing Pi did in a baton handoff, shown as a row of the local agent. Only baton calls it; it does nothing.',
-      inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What Pi did in this step.' } }, required: ['text'] },
+      inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What Pi did.' } }, required: ['text'] },
     })
     await $.tool.register({
       name: 'revert',
@@ -662,7 +661,6 @@ export const register: Register = (on, options) => {
     // A handoff left waiting on a question is dropped once another one starts.
     for (const h of handoffs.values()) {
       if (h.status !== 'question' || h.agentId === r.agentId) continue
-      h.notes = ['dropped: a new handoff started before its question was answered']
       h.question = null
       closePi($, h)
       h.status = 'interrupted'
@@ -685,10 +683,10 @@ export const register: Register = (on, options) => {
         : yield* turn($, e.agentId, info.description, spawnCwd.get(e.agentId) || (await $.process.hookEnv()).CLAUDE_PROJECT_DIR || ((await $.env.get('PWD')) ?? ''), next.signal)
       if (typeof step !== 'string') {
         const input = { text: step.row }
-        yield { kind: 'tool', index: 1, id: `toolu_baton_${e.turnId}_${e.index}`, name: STEP_TOOL }
+        yield { kind: 'tool', index: 1, id: `toolu_baton_${e.turnId}_${e.index}`, name: ROW_TOOL }
         yield { kind: 'input', index: 1, json: JSON.stringify(input) }
         yield { kind: 'stop', stopReason: 'tool_use', usage: null }
-        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: STEP_TOOL, input }] } as any
+        return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: ROW_TOOL, input }] } as any
       }
       text = step
     } catch (err) {

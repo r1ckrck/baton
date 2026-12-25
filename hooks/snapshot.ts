@@ -18,7 +18,7 @@ const ok = async (io: Io, args: string[], env?: Record<string, string>) => (awai
 const paths = async (io: Io, args: string[]) => (await raw(io, [...args, '-z'])).out.split('\0').filter(Boolean)
 
 /** The repository's top folder, or null outside git. */
-export async function repoRoot(io: Io): Promise<string | null> {
+async function repoRoot(io: Io): Promise<string | null> {
   const r = await io.git(['rev-parse', '--show-toplevel'])
   return r.exitCode === 0 ? r.stdout.trim() : null
 }
@@ -54,7 +54,7 @@ export async function take(io: Io, task: string): Promise<Snapshot> {
   return { root, commit, head: h, ref }
 }
 
-export type Diff = { stat: string; patch: string; added: string[]; truncated: boolean }
+type Diff = { stat: string; patch: string; added: string[]; truncated: boolean }
 
 /** What changed since the snapshot, as a patch and a stat. */
 export async function diffSince(io: Io, snap: Snapshot): Promise<Diff> {
