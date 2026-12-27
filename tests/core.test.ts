@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, ROW_PREFIX, unparsedNote, childrenOf, groupOf, parentOf, leftJobs, runningJobsPath, homeFrom, piArgv, piCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, piArgv, piCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -175,20 +175,6 @@ describe('starting a handoff', () => {
   test('labels the row once', () => {
     expect(rowLabel('fix x')).toBe(`${ROW_PREFIX}fix x`)
     expect(rowLabel(`${ROW_PREFIX}fix x`)).toBe(`${ROW_PREFIX}fix x`)
-  })
-})
-
-describe('ending Pi', () => {
-  test('finds every process under Pi, at any depth, and nothing else', () => {
-    const ps = '  1     0\n 100     1\n 101   100\n 102   101\n 200     1\n 103   100\n'
-    expect(childrenOf(ps, 100).sort()).toEqual([101, 102, 103])
-    expect(childrenOf(ps, 999)).toEqual([])
-  })
-  test('reads a parent and its group, to spare the engine\'s own group', () => {
-    const ps = ' 50  1  50\n 100  50  50\n 101  100  101\n'
-    expect(parentOf(ps, 100)).toBe(50)
-    expect(groupOf(ps, parentOf(ps, 100))).toBe(50)
-    expect(groupOf(ps, 999)).toBe(null)
   })
 })
 

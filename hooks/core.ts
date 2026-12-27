@@ -83,41 +83,6 @@ export function piArgv(pi: string, args: string[], platform: string): string[] |
 
 // ---------- ending Pi ----------
 
-/** `ps -A -o pid=,ppid=,pgid=` output as rows; a missing column reads as NaN. */
-function psRows(ps: string): { pid: number; ppid: number; pgid: number }[] {
-  return ps.split('\n').flatMap((line) => {
-    const [pid = 0, ppid = NaN, pgid = NaN] = line.trim().split(/\s+/).map(Number)
-    return pid ? [{ pid, ppid, pgid }] : []
-  })
-}
-
-/** A process's parent; null if not listed. */
-export function parentOf(ps: string, pid: number): number | null {
-  const row = psRows(ps).find((r) => r.pid === pid)
-  return row && !Number.isNaN(row.ppid) ? row.ppid : null
-}
-
-/** A process's group; null if not listed. */
-export function groupOf(ps: string, pid: number | null): number | null {
-  const row = pid === null ? undefined : psRows(ps).find((r) => r.pid === pid)
-  return row && !Number.isNaN(row.pgid) ? row.pgid : null
-}
-
-/** Every process under `pid`. */
-export function childrenOf(ps: string, pid: number): number[] {
-  const kids = new Map<number, number[]>()
-  for (const r of psRows(ps)) if (!Number.isNaN(r.ppid)) kids.set(r.ppid, [...(kids.get(r.ppid) ?? []), r.pid])
-  const out: number[] = []
-  const todo = [...(kids.get(pid) ?? [])]
-  while (todo.length) {
-    const p = todo.shift()!
-    if (out.includes(p)) continue
-    out.push(p)
-    todo.push(...(kids.get(p) ?? []))
-  }
-  return out
-}
-
 /** Where pi-kit's shell lists the job groups still running for a Pi session (PI_KIT_STOP_JOBS=1). */
 export const runningJobsPath = (sessionFile: string) => `${sessionFile.replace(/\.jsonl$/, '')}/jobs/running.json`
 

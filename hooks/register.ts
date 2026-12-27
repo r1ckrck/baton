@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  childrenOf, unparsedNote, groupOf, homeFrom, parentOf, leftJobs, runningJobsPath, installedVersion, piArgv, piCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, piArgv, piCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -64,9 +64,9 @@ type Outcome = { status: Status; why?: string }
 
 const CHECK_TIMEOUT_MS = 10 * 60_000
 const HEARTBEAT_MS = 30_000
-/** After its input closes, how long Pi gets to exit by itself; then SIGTERM, and SIGKILL after the second wait. */
-const PI_EXIT_GRACE_MS = 3_000
-const PI_KILL_AFTER_MS = 2_000
+/** How long Pi gets to exit by itself, after its input closes and again after SIGTERM: mirrors pi-kit's EXIT_GRACE_MS
+ * (extensions/core/line.ts), which covers leaving cortex's line and remote's shutdown. */
+const PI_EXIT_GRACE_MS = 10_000
 const handoffs = new Map<string, Live>()
 /** The handoff the one-at-a-time rule holds the slot for, from its spawn until its turn ends; agentId null while it spawns. */
 let slot: { agentId: string | null } | null = null
@@ -147,38 +147,36 @@ async function reportWorker($: any): Promise<void> {
 const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.after(ms, () => resolve()) })
 
 /**
- * Ends a Pi for certain. Its tree is read first, while the engine still holds Pi (jobs in process groups of their own
- * are found only by their parent); then its input is closed, which starts pi-kit's own stop of the jobs it started
- * (PI_KIT_STOP_JOBS). A Pi still there after the grace (none for a stop, but on Windows, where a signal ends Pi before
- * any cleanup) gets SIGTERM and SIGKILL 2 s later, to its group and tree (taskkill on Windows). Last, the groups that
- * pi-kit still lists as running are ended: Git Bash jobs that taskkill misses on Windows. A Pi that exited by itself is
- * not signalled by pid, so no pid it once had is hit after reuse.
+ * Ends a Pi for certain. Its input is closed first: Pi then stops, leaves cortex's line and has pi-kit stop the jobs it
+ * started (PI_KIT_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. A Pi
+ * still there after the grace (for a stop, at once off Windows) gets SIGTERM, which runs the same cleanup, and SIGKILL
+ * after a second grace; on Windows `taskkill /T`. Last, the job groups pi-kit still lists, for a Pi that died before
+ * its cleanup. A Pi that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
  */
 async function endPi($: any, end: PiEnd): Promise<void> {
   const { token, pid, session } = end
   const windows = platform === 'windows'
-  const ps = pid && !windows ? await processTable($) : ''
-  const tree = pid && ps ? childrenOf(ps, pid) : []
-  // The engine's own group (Pi's parent's): never signalled, whatever a job list says.
-  const engineGroup = pid && ps ? groupOf(ps, parentOf(ps, pid)) : null
   await $.process.end({ token }).catch(() => {})
-  if (!end.now || windows) await wait($, PI_EXIT_GRACE_MS)
-  if (windows) {
-    // No groups, and a signal ends cmd.exe at once, after which taskkill can no longer walk from it to Pi: tree first.
-    // Only signals TERM and KILL exist there, so `tasklist` says whether that pid is still Pi's cmd.exe (not a reuse).
+  let gone = !end.now || windows ? await exited($, token, PI_EXIT_GRACE_MS) : false
+  if (!gone && windows) {
+    // A signal ends cmd.exe at once, after which taskkill can no longer walk from it to Pi: taskkill only. Only TERM
+    // and KILL exist there, so `tasklist` says whether that pid is still Pi's cmd.exe (not a reuse).
     const listed: Rec = pid ? await $.process.run(['tasklist', '/NH', '/FI', `PID eq ${pid}`, '/FI', 'IMAGENAME eq cmd.exe']).catch(() => ({})) : {}
     if (pid && String(listed.stdout ?? '').includes(String(pid))) await $.process.run(['taskkill', '/T', '/F', '/PID', String(pid)]).catch(() => {})
-  } else {
-    const alive = await $.process.signal({ token, signal: 'SIGTERM', to: 'group' }).then(() => true, () => false)
-    if (alive) {
-      if (tree.length) await $.process.run(['kill', '-TERM', ...tree.map(String)]).catch(() => {})
-      await wait($, PI_KILL_AFTER_MS)
-      if (tree.length) await $.process.run(['kill', '-KILL', ...tree.map(String)]).catch(() => {})
-      await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
-    }
+  } else if (!gone) {
+    gone = !(await $.process.signal({ token, signal: 'SIGTERM', to: 'group' }).then(() => true, () => false))
+    if (!gone && !(await exited($, token, PI_EXIT_GRACE_MS))) await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
   }
   await $.process.close({ token }).catch(() => {})
-  if (session) await endLeftJobs($, session, engineGroup)
+  if (session) await endLeftJobs($, session)
+}
+
+/** Whether Pi exits within `ms`: its output ends with the exit, or the token ends with it. */
+async function exited($: any, token: string, ms: number): Promise<boolean> {
+  const exit = (async () => {
+    for (;;) if ('exit' in ((await $.process.read({ token })) as Rec)) return true
+  })().catch(() => true)
+  return Promise.race([exit, wait($, ms).then(() => false)])
 }
 
 /**
@@ -187,9 +185,9 @@ async function endPi($: any, end: PiEnd): Promise<void> {
  * Git Bash, whose groups taskkill can't see; a job with a Windows pid alone (PowerShell), or one whose Git Bash call
  * failed, by taskkill. "No such process" (exit 1) is the normal answer for a group already gone.
  */
-async function endLeftJobs($: any, session: string, engineGroup: number | null): Promise<void> {
+async function endLeftJobs($: any, session: string): Promise<void> {
   const file = runningJobsPath(session)
-  const jobs = leftJobs(await $.fs.read(file).catch(() => '')).filter((j) => j.pgid === null || j.pgid !== engineGroup)
+  const jobs = leftJobs(await $.fs.read(file).catch(() => ''))
   await $.fs.remove(file).catch(() => {})
   const groups = jobs.flatMap((j) => (j.pgid ? [`-${j.pgid}`] : []))
   const windows = platform === 'windows'
@@ -207,12 +205,6 @@ async function endLeftJobs($: any, session: string, engineGroup: number | null):
   if (windows) {
     for (const j of jobs) if (j.winpid && (!j.pgid || bashFailed)) await $.process.run(['taskkill', '/T', '/F', '/PID', String(j.winpid)]).catch(() => {})
   }
-}
-
-/** The process table, `pid ppid pgid` per line. */
-async function processTable($: any): Promise<string> {
-  const ran: Rec = await $.process.run(['ps', '-A', '-o', 'pid=,ppid=,pgid=']).catch(() => ({}))
-  return String(ran.stdout ?? '')
 }
 
 /** Marks a handoff stopped from outside its steps and has the worker stop Pi and write the report. */
