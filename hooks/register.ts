@@ -119,6 +119,8 @@ const reportJobs: ReportJob[] = []
 /** Pi processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
 type PiEnd = { token: string; pid: number | null; session: string | null; now: boolean }
 const piEnds: PiEnd[] = []
+/** Pi ends still running, by session file: a Pi reopened on that session waits, so the old end can't take its jobs. */
+const piEnding = new Map<string, Promise<void>>()
 let wakeWorker: (() => void) | null = null
 let workerUp = false
 
@@ -126,7 +128,7 @@ async function reportWorker($: any): Promise<void> {
   workerUp = true
   for (;;) {
     const end = piEnds.shift()
-    if (end) { void endPi($, end); continue }
+    if (end) { void endPiOnce($, end); continue }
     const job = reportJobs.shift()
     if (!job) { await new Promise<void>((resolve) => { wakeWorker = resolve }); wakeWorker = null; continue }
     const h = job.h
@@ -137,7 +139,7 @@ async function reportWorker($: any): Promise<void> {
     if (job.stop) {
       if (h.token) await send($, h, { type: 'abort' }).catch(() => {})
       const pi = takePi(h)
-      if (pi) await endPi($, { ...pi, now: true })
+      if (pi) await endPiOnce($, { ...pi, now: true })
       h.following = false
     }
     await finishWork($, h, job.out, job.answer, job.stats).then(job.resolve, job.reject)
@@ -153,6 +155,14 @@ const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.af
  * after a second grace; on Windows `taskkill /T`. Last, the job groups pi-kit still lists, for a Pi that died before
  * its cleanup. A Pi that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
  */
+/** Runs endPi, known by its session file until it is done. */
+async function endPiOnce($: any, end: PiEnd): Promise<void> {
+  const ending = endPi($, end)
+  if (!end.session) return ending
+  piEnding.set(end.session, ending)
+  await ending.finally(() => { if (piEnding.get(end.session!) === ending) piEnding.delete(end.session!) })
+}
+
 async function endPi($: any, end: PiEnd): Promise<void> {
   const { token, pid, session } = end
   const windows = platform === 'windows'
@@ -245,6 +255,8 @@ async function openPi($: any, h: Live): Promise<void> {
   if (h.session) args.push('--session', h.session)
   const argv = piArgv(piPath, args, platform)
   if (!argv) throw new Error(`the Pi path "${piPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
+  // The previous Pi of this session is still ending: it would end the new one's jobs, listed in the same file.
+  if (h.session) await piEnding.get(h.session)?.catch(() => {})
   // A list left by an earlier run of this session would name groups that may since belong to something else.
   if (h.session) await $.fs.remove(runningJobsPath(h.session)).catch(() => {})
   // PI_KIT_STOP_JOBS: pi-kit's shell stops the jobs it started when Pi ends, and lists the live ones for baton.

@@ -5,7 +5,7 @@
 //   SCENARIO:live      asks the guard's "Goes live" confirm, finishes saying what it was told
 //   SCENARIO:crash     exits with code 3 mid-run
 //   SCENARIO:slow=<s>  writes slow.txt, then one tool event every 2 s for <s> seconds (default 60), then finishes
-//   SCENARIO:stubborn  ignores SIGTERM and its closed input (a Pi that dies before its cleanup); starts a job in a
+//   SCENARIO:stubborn  ignores SIGTERM and its closed input, so it ends only by SIGKILL, with no cleanup; starts a job in a
 //                      process group of its own and an orphan outside its tree, both listed in <session>/jobs/running.json
 //                      as pi-kit's shell lists them; writes the three pids to stubborn.pids, then works on slowly
 //   SCENARIO:garbled   writes two lines that aren't JSON among its records, then finishes
