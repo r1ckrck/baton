@@ -71,6 +71,7 @@ const handoffs = new Map<string, Live>()
 /** The handoff the one-at-a-time rule holds the slot for, from its spawn until its turn ends; agentId null while it spawns. */
 let slot: { agentId: string | null } | null = null
 const spawnCwd = new Map<string, string>()
+const SNAPSHOT_GONE = `snapshot is older than ${snapshot.KEEP_DAYS} days and gone`
 const HANDBACK_TOOL = 'SubagentHandback'
 const ROW_TOOL = 'mcp__baton__pi' as const
 let home = ''
@@ -103,10 +104,11 @@ async function load($: any, task: string): Promise<Saved | null> {
 function gitIo($: any, cwd: string): snapshot.Io {
   return {
     git: async (argv, opts) => {
-      const r = await $.process.run(['git', ...argv], { cwd, env: opts?.env, timeoutMs: 120_000 })
+      const r = await $.process.run(['git', ...argv], { cwd, env: opts?.env, stdin: opts?.stdin, timeoutMs: 120_000 })
       return { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, truncated: r.isStdoutTruncated }
     },
     remove: (p) => $.fs.remove(p),
+    copy: (from, to) => $.fs.copy(from, to),
   }
 }
 
@@ -405,7 +407,9 @@ async function runChecks($: any, h: Live): Promise<CheckRun[]> {
 
 async function report($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
   let diff: Report['diff'] = { unavailable: h.snapError ?? 'no snapshot was taken' }
-  if (h.snap) {
+  if (h.snap && await snapshot.isDropped(gitIo($, h.cwd), h.snap).catch(() => false)) {
+    diff = { unavailable: `the start ${SNAPSHOT_GONE}` }
+  } else if (h.snap) {
     try {
       const d = await snapshot.diffSince(gitIo($, h.cwd), h.snap)
       const patchFile = `${taskDir(h.task)}/diff.patch`
@@ -531,6 +535,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.status = 'running'
   await save($, h)
   if (signal.aborted) return finish($, h, { status: 'stopped' })
+  if (h.snap && !h.briefSent) await snapshot.dropOld(gitIo($, h.cwd)).catch((err: unknown) => { h.notes.push(`old snapshots not deleted: ${String(err).slice(0, 200)}`) })
 
   if (h.question && h.token) {
     const reply = followUpText(lastUser)
@@ -724,6 +729,7 @@ export const register: Register = (on, options) => {
     const live = handoffs.get(saved.agentId)
     if (live?.token) return { result: `baton: handoff "${task}" still has Pi ${live.status === 'question' ? 'waiting on a question' : 'running'}; stop it first.` }
     try {
+      if (await snapshot.isDropped(gitIo($, saved.cwd), saved.snap)) return { result: `baton: "${task}" can't be reverted: its ${SNAPSHOT_GONE}.` }
       const r = await snapshot.revert(gitIo($, saved.cwd), saved.snap)
       return { result: `baton: reverted to the snapshot of "${task}": ${r.restored} files restored, ${r.removed.length} removed${r.removed.length ? ` (${r.removed.join(', ')})` : ''}.` }
     } catch (err) {

@@ -20,6 +20,7 @@ class Session:
     def __init__(self):
         self.proj = tempfile.mkdtemp(prefix='baton-e2e-')
         self.logs = tempfile.mkdtemp(prefix='baton-e2e-log-')
+        self.records = []  # record folders a scenario wrote itself
         sh = lambda *a: subprocess.run(['git', *a], cwd=self.proj, check=True, capture_output=True)
         sh('init', '-q'); sh('config', 'user.email', 'e2e@local'); sh('config', 'user.name', 'e2e')
         for name, text in {'README.md': '# e2e\n', 'changed.txt': 'original\n'}.items():
@@ -28,7 +29,7 @@ class Session:
         self.real = os.environ.get('E2E_REAL') == '1'
         self.like_real = os.environ.get('E2E_LIKE_REAL') == '1'
         env = {**os.environ, 'FAKE_PI_LOG': os.path.join(self.logs, 'fake-pi.log'),
-               'E2E_LOG': self.logs, 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
+               'E2E_LOG': self.logs, 'GIT_TRACE': os.path.join(self.logs, 'git.log'), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         if not self.real:
             env['BATON_PI'] = FAKE_PI
         # The installed baton stays off, so only this folder's copy runs.
@@ -131,8 +132,8 @@ class Session:
         self.child.terminate(force=True)
         tasks = set(re.findall(r'<task-id>(\w+)</task-id>', json.dumps(self.rows())))
         slug = re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(self.proj))
-        for t in tasks:
-            shutil.rmtree(os.path.join(RECORDS, t), ignore_errors=True)
+        for folder in [*(os.path.join(RECORDS, t) for t in tasks), *self.records]:
+            shutil.rmtree(folder, ignore_errors=True)
         shutil.rmtree(os.path.expanduser(f'~/.claude/projects/{slug}'), ignore_errors=True)
         shutil.rmtree(self.proj, ignore_errors=True)
         shutil.rmtree(self.logs, ignore_errors=True)
@@ -150,6 +151,16 @@ def handoff(s, brief):
 
 
 def scenario_edit(s):
+    # A handoff from long ago, with its record: the next one deletes its snapshot.
+    git = lambda *a, **env: subprocess.run(['git', *a], cwd=s.proj, env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout.strip()
+    old = f'e2eold{os.getpid()}'
+    commit = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', f'baton snapshot {old}', GIT_COMMITTER_DATE='1700000000 +0000')
+    git('update-ref', f'refs/baton/{old}', commit)
+    record = os.path.join(RECORDS, old)
+    os.makedirs(record)
+    s.records.append(record)
+    snap = {'root': s.proj, 'commit': commit, 'head': git('rev-parse', 'HEAD'), 'ref': f'refs/baton/{old}'}
+    json.dump({'task': old, 'agentId': old, 'cwd': s.proj, 'snap': snap}, open(os.path.join(record, 'state.json'), 'w'))
     n = handoff(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- cat new.txt\\n- false')
     _, blob = s.wait_row(r'<status>completed</status>', 60, n)
     for part in ['not a request from r1ckrck', ': done', 'Edited changed.txt', '+new from fake pi', '+changed by fake pi',
@@ -164,6 +175,12 @@ def scenario_edit(s):
     _, blob = s.wait_row(r'reverted to the snapshot', 30, n)
     assert open(os.path.join(s.proj, 'changed.txt')).read() == 'original\n', 'changed.txt not restored'
     assert not os.path.exists(os.path.join(s.proj, 'new.txt')), 'new.txt not removed'
+    assert old not in git('for-each-ref', 'refs/baton'), 'the old snapshot is still there'
+    n = len(s.rows())
+    s.type(f'revert: {old}')
+    s.wait_row(r'snapshot is older than 14 days and gone', 30, n)
+    trace = open(os.path.join(s.logs, 'git.log')).read()
+    assert 'read-tree --reset' in trace and not re.search(r'read-tree [0-9a-f]{40}', trace), "the snapshot did not start from the project's index"
 
 
 def scenario_one_at_a_time(s):

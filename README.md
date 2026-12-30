@@ -49,7 +49,7 @@ Checks:
 ```
 
 What happens:
-1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`. It starts Pi with the brief, labelled as your request. Pi's own words and its tool calls show in the agent's view as it works.
+1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`, and deletes its snapshots older than 14 days. It starts Pi with the brief, labelled as your request. Pi's own words and its tool calls show in the agent's view as it works.
 2. When Pi finishes, baton runs the `Checks:` commands as Claude Code's own Bash calls, under your permission rules. It diffs the tree against the snapshot and returns a report, labelled as data, not as a request from you:
    - Pi's answer
    - the diff
@@ -73,7 +73,7 @@ Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch
 ## Limits
 - **Started from the main session only.** A handoff started from inside another subagent is refused, so no Claude agent sits between you and Pi.
 - **One handoff at a time.** A second is refused while one runs. A handoff left waiting on a question is dropped when a new one starts.
-- **The diff and the revert cover the whole working tree.** Edits made in the project while a handoff runs show up as Pi's. Files git ignores are in neither. Revert refuses when HEAD moved, which means something committed.
+- **The diff and the revert cover the whole working tree.** Edits made in the project while a handoff runs show up as Pi's. Files git ignores are in neither. Revert refuses when HEAD moved, which means something committed, and when the snapshot is older than 14 days and deleted.
 - **A typed line can't steer Pi mid-run.** Claude Code holds it until the current run ends, then it becomes the next prompt.
 - **The view follows Pi.** It shows the brief, Pi's text as it writes it, one row per tool call (`baton - pi`), and then the report. The tokens the row counts are Pi's words, not Claude usage.
 - **Pi runs in the session's project folder**, or the Agent call's `cwd`. Worktree isolation is not supported.

@@ -2,20 +2,28 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { diffSince, revert, take, type Io } from '../hooks/snapshot.ts'
+import { dirname, join } from 'node:path'
+import { diffSince, dropOld, isDropped, revert, take, type Io } from '../hooks/snapshot.ts'
 
 const remove = async (p: string) => (statSync(p).isDirectory() ? rmdirSync(p) : unlinkSync(p))
 
-function ioIn(cwd: string): Io {
+const copy = async (from: string, to: string) => {
+  const { atime, mtime } = statSync(from)
+  copyFileSync(from, to)
+  utimesSync(to, atime, mtime)
+}
+
+function ioIn(cwd: string, calls: string[][] = []): Io {
   return {
     git: async (argv, opts) => {
-      const r = spawnSync('git', argv, { cwd, encoding: 'utf8', env: { ...process.env, ...opts?.env } })
+      calls.push(argv)
+      const r = spawnSync('git', argv, { cwd, encoding: 'utf8', env: { ...process.env, ...opts?.env }, input: opts?.stdin, maxBuffer: 1 << 26 })
       return { exitCode: r.status ?? 1, stdout: r.stdout, stderr: r.stderr }
     },
     remove,
+    copy,
   }
 }
 
@@ -115,5 +123,216 @@ test('works from a subfolder of the repository, with odd file names, and removes
   assert.equal(existsSync(join(dir, 'pkg', 'app', 'deep')), false)
   assert.equal(existsSync(join(dir, 'pkg', 'app', 'keep.txt')), true)
   assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+// The snapshot's tree against the plain way to build it: HEAD in an empty index, then every file read by `git add -A`.
+
+type Repo = { dir: string; sh: (...a: string[]) => string; put: (rel: string, text: string) => void }
+
+function plainTree(dir: string): string {
+  const index = join(mkdtempSync(join(tmpdir(), 'baton-plain-')), 'index')
+  const git = (...a: string[]) => execFileSync('git', ['-c', 'core.splitIndex=false', ...a], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, GIT_INDEX_FILE: index } }).trim()
+  if (spawnSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: dir }).status === 0) git('read-tree', 'HEAD')
+  git('add', '-A', '--', ':/')
+  const tree = git('write-tree')
+  rmSync(dirname(index), { recursive: true })
+  return tree
+}
+
+/** Takes a snapshot and checks its tree, that it started from the person's index, and that the git folder kept nothing else. */
+async function sameAsPlain(dir: string, name: string, fromIndex = true): Promise<void> {
+  const gitDir = execFileSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: dir, encoding: 'utf8' }).trim()
+  const index = join(gitDir, 'index')
+  const state = () => ({ files: readdirSync(gitDir).sort(), index: existsSync(index) ? readFileSync(index, 'hex') : null, time: existsSync(index) ? statSync(index).mtimeMs : null })
+  const before = state()
+  const calls: string[][] = []
+  const snap = await take(ioIn(dir, calls), 'same')
+  assert.deepEqual(state(), before, `${name}: the person's index and git folder`)
+  const tree = execFileSync('git', ['rev-parse', `${snap.commit}^{tree}`], { cwd: dir, encoding: 'utf8' }).trim()
+  assert.equal(tree, plainTree(dir), `${name}: the tree`)
+  assert.equal(calls.some((c) => c.includes('read-tree') && !c.includes('--reset')), !fromIndex && snap.head !== null, `${name}: which index it started from`)
+}
+
+function project(): Repo {
+  const { dir, sh } = repo()
+  const put = (rel: string, text: string) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text) }
+  for (let i = 0; i < 6; i++) put(`in/f${i}.txt`, `in ${i}\n`)
+  for (let i = 0; i < 6; i++) put(`out/f${i}.txt`, `out ${i}\n`)
+  put('kept.ignored', 'ignored, but in HEAD\n')
+  put('.gitignore', 'ignored/\n*.ignored\n')
+  sh('add', '-A')
+  sh('add', '-f', 'kept.ignored')
+  sh('commit', '-qm', 'files')
+  // git trusts only file times older than the index's, so a repository made just now would always be read in full.
+  for (const f of ['a.txt', 'gone.txt', 'in/f0.txt']) utimesSync(join(dir, f), new Date(1e12), new Date(1e12))
+  sh('update-index', '-q', '--refresh')
+  return { dir, sh, put }
+}
+
+const cases: Record<string, (r: Repo) => string | void> = {
+  clean: () => {},
+  'staged, unstaged, both, untracked, ignored': ({ sh, put }) => {
+    put('a.txt', 'staged\n'); sh('add', 'a.txt')
+    put('in/f1.txt', 'unstaged\n')
+    put('in/f2.txt', 'staged\n'); sh('add', 'in/f2.txt'); put('in/f2.txt', 'then changed\n')
+    put('in/f3.txt', 'staged\n'); sh('add', 'in/f3.txt'); put('in/f3.txt', 'in 3\n')
+    put('new/untracked file.txt', 'x\n'); put('new/staged.txt', 'x\n'); sh('add', 'new/staged.txt')
+    put('ignored/x', 'x\n')
+  },
+  'ignored files staged by force, and dropped from the index': ({ sh, put }) => {
+    put('forced.ignored', 'x\n'); sh('add', '-f', 'forced.ignored')
+    sh('rm', '-q', '--cached', 'kept.ignored', 'in/f1.txt')
+  },
+  'intent to add': ({ sh, put }) => { put('n.txt', 'x\n'); put('n.ignored', 'x\n'); sh('add', '-N', 'n.txt'); sh('add', '-fN', 'n.ignored') },
+  'deletions, staged and not, and one staged as new but gone': ({ dir, sh, put }) => {
+    unlinkSync(join(dir, 'gone.txt')); sh('rm', '-q', 'in/f1.txt')
+    put('brief.txt', 'x\n'); sh('add', 'brief.txt'); unlinkSync(join(dir, 'brief.txt'))
+  },
+  'renames, staged and not': ({ dir, sh }) => { sh('mv', 'a.txt', 'moved.txt'); renameSync(join(dir, 'in/f1.txt'), join(dir, 'in/moved.txt')) },
+  'mode, link, file to folder, folder to file': ({ dir, put }) => {
+    chmodSync(join(dir, 'a.txt'), 0o755); symlinkSync('a.txt', join(dir, 'link'))
+    unlinkSync(join(dir, 'gone.txt')); put('gone.txt/inner', 'x\n')
+    rmSync(join(dir, 'out'), { recursive: true }); put('out', 'x\n')
+  },
+  'a merge in progress with conflicts': ({ dir, sh, put }) => {
+    sh('checkout', '-qb', 'other'); put('a.txt', 'theirs\n'); put('in/f1.txt', 'theirs\n'); sh('rm', '-q', 'in/f4.txt'); put('theirs.txt', 'x\n'); sh('add', '-A'); sh('commit', '-qm', 'theirs')
+    sh('checkout', '-q', '-'); put('a.txt', 'ours\n'); put('in/f4.txt', 'ours\n'); sh('commit', '-qam', 'ours')
+    assert.notEqual(spawnSync('git', ['merge', 'other'], { cwd: dir }).status, 0)
+    assert.match(sh('status', '--short'), /UU a\.txt/)
+  },
+  'a worktree': ({ dir, sh }) => {
+    const tree = join(dir, 'ignored', 'tree'); sh('worktree', 'add', '-q', tree)
+    writeFileSync(join(tree, 'a.txt'), 'in the worktree\n'); writeFileSync(join(tree, 'n.txt'), 'x\n')
+    execFileSync('git', ['add', 'a.txt'], { cwd: tree })
+    return tree
+  },
+  'a submodule with a new commit and changes, and a repository inside': ({ dir, sh, put }) => {
+    const src = repo().dir
+    sh('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', src, 'sub'); sh('commit', '-qm', 'sub')
+    const inSub = (...a: string[]) => execFileSync('git', a, { cwd: join(dir, 'sub') })
+    put('sub/a.txt', 'two\n'); inSub('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'two'); put('sub/a.txt', 'three\n')
+    sh('clone', '-q', src, 'inside')
+    rmSync(src, { recursive: true })
+  },
+  'a sparse checkout': ({ sh, put }) => { sh('sparse-checkout', 'set', 'in'); put('in/f1.txt', 'two\n'); put('in/n.txt', 'x\n'); put('out/f1.txt', 'outside\n') },
+  'a sparse checkout with a sparse index': ({ sh, put }) => { sh('sparse-checkout', 'set', '--cone', '--sparse-index', 'in'); put('in/f1.txt', 'two\n'); put('in/n.txt', 'x\n') },
+  'a split index': ({ sh, put }) => { sh('config', 'core.splitIndex', 'true'); sh('update-index', '--split-index'); for (let i = 0; i < 6; i++) put(`in/f${i}.txt`, 'two\n'); sh('add', 'in/f1.txt'); put('n.txt', 'x\n') },
+  'an untracked cache': ({ sh, put }) => { sh('update-index', '--force-untracked-cache'); sh('status'); put('n.txt', 'x\n'); put('in/f1.txt', 'two\n') },
+  'assume-unchanged and skip-worktree': ({ dir, sh, put }) => {
+    sh('update-index', '--assume-unchanged', 'a.txt', 'in/f1.txt', 'in/f5.txt'); sh('update-index', '--skip-worktree', 'in/f2.txt', 'in/f3.txt', 'in/f5.txt')
+    for (const f of ['a.txt', 'in/f2.txt', 'in/f5.txt']) put(f, 'local\n')
+    unlinkSync(join(dir, 'in/f1.txt')); unlinkSync(join(dir, 'in/f3.txt'))
+  },
+  'staged and marked': ({ sh, put }) => { put('a.txt', 'staged\n'); sh('add', 'a.txt'); sh('update-index', '--assume-unchanged', 'a.txt'); put('a.txt', 'local\n') },
+}
+
+for (const [name, change] of Object.entries(cases)) {
+  test(`same tree as reading everything: ${name}`, async () => {
+    const r = project()
+    const dir = change(r) || r.dir
+    await sameAsPlain(dir, name)
+    rmSync(r.dir, { recursive: true, force: true })
+  })
+}
+
+test('same tree as reading everything: an fsmonitor', async (t) => {
+  const { dir, sh, put } = project()
+  sh('config', 'core.fsmonitor', 'true')
+  if (spawnSync('git', ['fsmonitor--daemon', 'start'], { cwd: dir }).status !== 0) { rmSync(dir, { recursive: true, force: true }); t.skip('this git has none'); return }
+  try {
+    sh('status'); put('in/f1.txt', 'two\n'); put('n.txt', 'x\n'); sh('add', 'n.txt'); put('n.txt', 'y\n'); unlinkSync(join(dir, 'gone.txt'))
+    assert.match(sh('ls-files', '-f', 'a.txt', 'in'), /^h /m, 'git uses the monitor')
+    await sameAsPlain(dir, 'fsmonitor')
+  } finally {
+    spawnSync('git', ['fsmonitor--daemon', 'stop'], { cwd: dir })
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('same tree as reading everything: no index, a broken index, no commit yet', async () => {
+  const { dir, sh: git, put } = project()
+  git('config', 'core.splitIndex', 'true') // git would leave a shared part next to an index it builds from nothing
+  put('in/f1.txt', 'two\n')
+  writeFileSync(join(dir, '.git', 'index'), 'not an index')
+  await sameAsPlain(dir, 'broken', false)
+  unlinkSync(join(dir, '.git', 'index'))
+  await sameAsPlain(dir, 'none', false)
+  rmSync(dir, { recursive: true, force: true })
+  const fresh = mkdtempSync(join(tmpdir(), 'baton-snap-'))
+  const sh = (...a: string[]) => execFileSync('git', a, { cwd: fresh })
+  sh('init', '-q'); writeFileSync(join(fresh, '.gitignore'), '*.ignored\n'); writeFileSync(join(fresh, 'x.ignored'), 'x\n'); sh('add', '-fA'); writeFileSync(join(fresh, 'a.txt'), 'a\n')
+  await sameAsPlain(fresh, 'no commit', false)
+  rmSync(fresh, { recursive: true, force: true })
+})
+
+test('a change of the same length, in the second the index was written, is seen', async () => {
+  const { dir, sh, put } = project()
+  put('a.txt', 'aaa\n'); sh('commit', '-qam', 'aaa')
+  const second = new Date(1_700_000_000_000)
+  utimesSync(join(dir, 'a.txt'), second, second); sh('update-index', '-q', '--refresh')
+  put('a.txt', 'bbb\n')
+  // Same inode, size and time; only the index's own time tells git to look again. ctime can't be set, so it is left out.
+  sh('config', 'core.trustctime', 'false')
+  for (const f of ['a.txt', '.git/index']) utimesSync(join(dir, f), second, second)
+  await sameAsPlain(dir, 'same second')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('a git command holding the index neither stops the snapshot nor is stopped by it', async () => {
+  const { dir, put } = project()
+  put('in/f1.txt', 'two\n')
+  put('.git/index.lock', '')
+  await sameAsPlain(dir, 'locked')
+  assert.equal(existsSync(join(dir, '.git', 'index.lock')), true)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('same tree as reading everything, after random changes', async () => {
+  let seed = 7
+  const pick = (n: number) => Math.floor((seed = (seed * 48271) % 2147483647) / 2147483647 * n)
+  const { dir, sh, put } = project()
+  const git = (...a: string[]) => spawnSync('git', a, { cwd: dir })
+  const files = ['a.txt', 'gone.txt', 'kept.ignored', 'in/f0.txt', 'in/f1.txt', 'out/f0.txt', 'n.txt', 'n.ignored', 'deep/er/n.txt']
+  const ops: ((f: string) => void)[] = [
+    (f) => put(f, `${pick(3)}\n`), (f) => put(f, `${pick(3)}\n`), (f) => rmSync(join(dir, f), { force: true }),
+    (f) => git('add', '-f', f), (f) => git('add', '-A'), (f) => git('rm', '-q', '--cached', f), (f) => git('reset', '-q', '--', f),
+    (f) => git('update-index', '--assume-unchanged', f), (f) => git('update-index', '--skip-worktree', f),
+    (f) => git('update-index', '--no-skip-worktree', '--no-assume-unchanged', f), () => git('commit', '-qm', 'c'), () => git('stash', '-q'),
+  ]
+  for (let round = 0; round < 40; round++) {
+    const did: string[] = []
+    for (let i = 0; i < 6; i++) { const o = pick(ops.length); const f = files[pick(files.length)]; ops[o](f); did.push(`${o} ${f}`) }
+    await sameAsPlain(dir, `round ${round}: ${did.join(', ')}`)
+  }
+  sh('status')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('old snapshots go, by their own date, and only those baton made', async () => {
+  const { dir, io, sh } = repo()
+  const now = Date.now()
+  const day = 86_400_000
+  const commit = (text: string, days: number) => execFileSync('git', ['commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', text], { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: `${Math.floor((now - days * day) / 1000)} +0000` } }).trim()
+  const kept = { root: dir, head: sh('rev-parse', 'HEAD').trim() }
+  const refs: Record<string, string> = {
+    'refs/baton/old': commit('baton snapshot old', 14.1), 'refs/baton/older': commit('baton snapshot older', 400),
+    'refs/baton/young': commit('baton snapshot young', 13.9), 'refs/baton/mine': commit('my own', 400),
+    'refs/baton/other': commit('baton snapshot old', 400), 'refs/heads/old': commit('baton snapshot old', 400), 'refs/batons/old': commit('baton snapshot old', 400),
+  }
+  for (const [ref, c] of Object.entries(refs)) sh('update-ref', ref, c)
+  sh('symbolic-ref', 'refs/baton/link', 'refs/baton/young')
+  const all = () => sh('for-each-ref', '--format=%(refname)').trim().split('\n')
+  const before = all()
+  await dropOld(io, now)
+  assert.deepEqual(before.filter((r) => !all().includes(r)), ['refs/baton/old', 'refs/baton/older'])
+  await dropOld(io, now)
+
+  const snapOf = (task: string, days?: number) => ({ ...kept, commit: refs[`refs/baton/${task}`], ref: `refs/baton/${task}`, ...(days === undefined ? {} : { takenAt: now - days * day }) })
+  assert.equal(await isDropped(io, snapOf('old', 14.1), now), true)
+  assert.equal(await isDropped(io, snapOf('old'), now), true, 'a record without a date')
+  assert.equal(await isDropped(io, snapOf('young', 13.9), now), false)
+  assert.equal(await isDropped(io, snapOf('mine', 400), now), false, 'old, but still there')
+  assert.equal(await isDropped(io, snapOf('nowhere', 3), now), false, 'baton deletes none this young')
   rmSync(dir, { recursive: true, force: true })
 })
