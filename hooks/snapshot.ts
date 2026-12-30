@@ -54,7 +54,7 @@ async function fillIndex(io: Io, name: string, index: string, h: string): Promis
     await io.copy(`${index.slice(0, -name.length)}index`, index)
     await ok(io, [...WHOLE, 'read-tree', '--reset', '-i', h], { env })
     // Files marked assume-unchanged or skip-worktree would hide their changes from `git add`.
-    const { out, truncated } = await raw(io, ['ls-files', '-v', '-z'], { env })
+    const { out, truncated } = await raw(io, ['ls-files', '-v', '-z', '--', ':/'], { env })
     if (truncated) throw new Error('too many files to look for marks')
     const marked = out.split('\0').filter((l) => l && !l.startsWith('H ')).map((l) => `${l.slice(2)}\0`).join('')
     if (marked) for (const mark of ['--no-assume-unchanged', '--no-skip-worktree']) await ok(io, [...WHOLE, 'update-index', mark, '-z', '--stdin'], { env, stdin: marked })
@@ -111,15 +111,18 @@ export async function isDropped(io: Io, snap: Snapshot, now = Date.now()): Promi
   return (await io.git(['show-ref', '--verify', '-q', snap.ref])).exitCode === 1
 }
 
+// The whole repository, whatever folder the handoff runs in and the person's diff.relative says.
+const DIFF = ['diff', '--no-relative']
+
 type Diff = { stat: string; patch: string; added: string[]; truncated: boolean }
 
 /** What changed since the snapshot, as a patch and a stat. */
 export async function diffSince(io: Io, snap: Snapshot): Promise<Diff> {
   const now = await worktreeTree(io, `${snap.ref.split('/').pop()}-now`)
-  const { out, truncated } = await raw(io, ['diff', '--binary', snap.commit, now])
+  const { out, truncated } = await raw(io, [...DIFF, '--binary', snap.commit, now])
   const patch = out.trimEnd()
-  const stat = patch ? await ok(io, ['diff', '--stat', snap.commit, now]) : ''
-  const added = await paths(io, ['diff', '--name-only', '--diff-filter=A', snap.commit, now])
+  const stat = patch ? await ok(io, [...DIFF, '--stat', snap.commit, now]) : ''
+  const added = await paths(io, [...DIFF, '--no-renames', '--name-only', '--diff-filter=A', snap.commit, now])
   return { stat, patch: patch ? `${patch}\n` : '', added, truncated }
 }
 
@@ -135,7 +138,7 @@ export async function revert(io: Io, snap: Snapshot): Promise<{ restored: number
   // Folders the removed files leave empty go too; a folder that still holds anything refuses the remove.
   const dirs = new Set(d.added.flatMap((rel) => rel.split('/').slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join('/'))))
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) await io.remove(`${snap.root}/${dir}`).catch(() => {})
-  const changed = await paths(io, ['diff', '--name-only', snap.commit, await worktreeTree(io, 'revert')])
-  if (changed.length) await ok(io, ['restore', `--source=${snap.commit}`, '--worktree', '--', ...changed.map((p) => `:/${p}`)])
+  const changed = await paths(io, [...DIFF, '--no-renames', '--name-only', snap.commit, await worktreeTree(io, 'revert')])
+  if (changed.length) await ok(io, ['restore', `--source=${snap.commit}`, '--worktree', '--ignore-skip-worktree-bits', '--', ...changed.map((p) => `:(top,literal)${p}`)])
   return { restored: changed.length, removed: d.added }
 }

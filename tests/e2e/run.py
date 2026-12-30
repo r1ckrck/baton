@@ -161,6 +161,15 @@ def scenario_edit(s):
     s.records.append(record)
     snap = {'root': s.proj, 'commit': commit, 'head': git('rev-parse', 'HEAD'), 'ref': f'refs/baton/{old}'}
     json.dump({'task': old, 'agentId': old, 'cwd': s.proj, 'snap': snap}, open(os.path.join(record, 'state.json'), 'w'))
+    # An edit of the same length in the second the index was written: only the index's own time shows it, so the
+    # snapshot has it only if the engine's file copy keeps that time.
+    readme, index = os.path.join(s.proj, 'README.md'), os.path.join(s.proj, '.git', 'index')
+    git('config', 'core.trustctime', 'false')
+    os.utime(readme, (1700000000, 1700000000))
+    git('update-index', '-q', '--refresh')
+    open(readme, 'w').write('# E2E\n')
+    for f in (readme, index):
+        os.utime(f, (1700000000, 1700000000))
     n = handoff(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- cat new.txt\\n- false')
     _, blob = s.wait_row(r'<status>completed</status>', 60, n)
     for part in ['not a request from r1ckrck', ': done', 'Edited changed.txt', '+new from fake pi', '+changed by fake pi',
@@ -168,6 +177,7 @@ def scenario_edit(s):
         assert part in blob, f'result lacks {part!r}:\n{blob}'
     task = task_of(blob)
     assert subprocess.run(['git', 'rev-parse', '--verify', f'refs/baton/{task}'], cwd=s.proj, capture_output=True).returncode == 0
+    assert git('show', f'refs/baton/{task}:README.md') == '# E2E', 'the snapshot missed a fresh edit: the index copy lost its time'
     assert 'BATON_TASK=' + task in s.fake_log(), 'Pi did not get BATON_TASK'
     assert "Request from r1ckrck's Claude Code session" in s.fake_log(), 'the brief was not labelled'
     n = len(s.rows())

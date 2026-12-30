@@ -33,6 +33,7 @@ function repo(): { dir: string; io: Io; sh: (...a: string[]) => string } {
   sh('init', '-q')
   sh('config', 'user.email', 't@t')
   sh('config', 'user.name', 't')
+  sh('config', 'core.autocrlf', 'false') // on by default in Git for Windows; the tests compare bytes
   writeFileSync(join(dir, 'a.txt'), 'one\n')
   writeFileSync(join(dir, 'gone.txt'), 'bye\n')
   writeFileSync(join(dir, '.gitignore'), 'ignored/\n')
@@ -128,7 +129,7 @@ test('works from a subfolder of the repository, with odd file names, and removes
 
 // The snapshot's tree against the plain way to build it: HEAD in an empty index, then every file read by `git add -A`.
 
-type Repo = { dir: string; sh: (...a: string[]) => string; put: (rel: string, text: string) => void }
+type Repo = { dir: string; io: Io; sh: (...a: string[]) => string; put: (rel: string, text: string) => void }
 
 function plainTree(dir: string): string {
   const index = join(mkdtempSync(join(tmpdir(), 'baton-plain-')), 'index')
@@ -155,7 +156,7 @@ async function sameAsPlain(dir: string, name: string, fromIndex = true): Promise
 }
 
 function project(): Repo {
-  const { dir, sh } = repo()
+  const { dir, io, sh } = repo()
   const put = (rel: string, text: string) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text) }
   for (let i = 0; i < 6; i++) put(`in/f${i}.txt`, `in ${i}\n`)
   for (let i = 0; i < 6; i++) put(`out/f${i}.txt`, `out ${i}\n`)
@@ -167,7 +168,7 @@ function project(): Repo {
   // git trusts only file times older than the index's, so a repository made just now would always be read in full.
   for (const f of ['a.txt', 'gone.txt', 'in/f0.txt']) utimesSync(join(dir, f), new Date(1e12), new Date(1e12))
   sh('update-index', '-q', '--refresh')
-  return { dir, sh, put }
+  return { dir, io, sh, put }
 }
 
 const cases: Record<string, (r: Repo) => string | void> = {
@@ -191,7 +192,7 @@ const cases: Record<string, (r: Repo) => string | void> = {
   },
   'renames, staged and not': ({ dir, sh }) => { sh('mv', 'a.txt', 'moved.txt'); renameSync(join(dir, 'in/f1.txt'), join(dir, 'in/moved.txt')) },
   'mode, link, file to folder, folder to file': ({ dir, put }) => {
-    chmodSync(join(dir, 'a.txt'), 0o755); symlinkSync('a.txt', join(dir, 'link'))
+    chmodSync(join(dir, 'a.txt'), 0o755); if (process.platform !== 'win32') symlinkSync('a.txt', join(dir, 'link')) // needs a right there
     unlinkSync(join(dir, 'gone.txt')); put('gone.txt/inner', 'x\n')
     rmSync(join(dir, 'out'), { recursive: true }); put('out', 'x\n')
   },
@@ -334,5 +335,67 @@ test('old snapshots go, by their own date, and only those baton made', async () 
   assert.equal(await isDropped(io, snapOf('young', 13.9), now), false)
   assert.equal(await isDropped(io, snapOf('mine', 400), now), false, 'old, but still there')
   assert.equal(await isDropped(io, snapOf('nowhere', 3), now), false, 'baton deletes none this young')
+  rmSync(dir, { recursive: true, force: true })
+})
+
+for (const mark of ['--skip-worktree', '--assume-unchanged']) {
+  test(`from a subfolder, a file marked ${mark} elsewhere is in the snapshot, the diff and the revert`, async () => {
+    const { dir, sh, put } = project()
+    sh('update-index', mark, 'a.txt')
+    put('a.txt', 'the person\'s edit\n')
+    await sameAsPlain(join(dir, 'in'), mark)
+    const io = ioIn(join(dir, 'in'))
+    const snap = await take(io, 'marked')
+    assert.equal(sh('show', `${snap.commit}:a.txt`), 'the person\'s edit\n')
+    put('a.txt', 'changed by pi\n')
+    assert.match((await diffSince(io, snap)).patch, /-the person's edit\n\+changed by pi/)
+    await revert(io, snap)
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'the person\'s edit\n')
+    put('a.txt', 'one\n') // as in HEAD, so only Pi changes it
+    const clean = await take(io, 'clean')
+    put('a.txt', 'changed by pi\n')
+    await revert(io, clean)
+    assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n')
+    rmSync(dir, { recursive: true, force: true })
+  })
+}
+
+test('revert undoes a rename', async () => {
+  const { dir, io, put } = project()
+  put('b.txt', 'a file long enough to be seen as renamed\n')
+  const snap = await take(io, 'rename')
+  renameSync(join(dir, 'b.txt'), join(dir, 'z.txt'))
+  assert.deepEqual((await diffSince(io, snap)).added, ['z.txt'])
+  await revert(io, snap)
+  assert.equal(readFileSync(join(dir, 'b.txt'), 'utf8'), 'a file long enough to be seen as renamed\n')
+  assert.equal(existsSync(join(dir, 'z.txt')), false)
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('from a subfolder with diff.relative on, the diff and the revert cover the whole repository', async () => {
+  const { dir, sh, put } = project()
+  sh('config', 'diff.relative', 'true')
+  const io = ioIn(join(dir, 'in'))
+  const snap = await take(io, 'relative')
+  put('a.txt', 'two\n'); put('n.txt', 'x\n'); put('in/n.txt', 'x\n')
+  const d = await diffSince(io, snap)
+  assert.deepEqual(d.added.sort(), ['in/n.txt', 'n.txt'])
+  assert.match(d.patch, /a\/a\.txt/)
+  assert.match(d.stat, /3 files changed/)
+  await revert(io, snap)
+  assert.deepEqual([readFileSync(join(dir, 'a.txt'), 'utf8'), existsSync(join(dir, 'n.txt')), existsSync(join(dir, 'in/n.txt'))], ['one\n', false, false])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('revert restores files whose names git could read as a pattern', async () => {
+  const { dir, sh, put } = project()
+  const names = ['_app.txt', '!x.txt', '(group)/page.txt', '[id].txt']
+  for (const n of names) put(n, 'one\n')
+  sh('add', '-A'); sh('commit', '-qm', 'names')
+  const io = ioIn(join(dir, 'in'))
+  const snap = await take(io, 'names')
+  for (const n of names) put(n, 'changed by pi\n')
+  await revert(io, snap)
+  for (const n of names) assert.equal(readFileSync(join(dir, n), 'utf8'), 'one\n', n)
   rmSync(dir, { recursive: true, force: true })
 })
