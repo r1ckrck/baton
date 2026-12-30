@@ -111,8 +111,8 @@ export async function isDropped(io: Io, snap: Snapshot, now = Date.now()): Promi
   return (await io.git(['show-ref', '--verify', '-q', snap.ref])).exitCode === 1
 }
 
-// The whole repository, whatever folder the handoff runs in and the person's diff.relative says.
-const DIFF = ['diff', '--no-relative']
+// The whole repository as plain text, whatever folder the handoff runs in and the person's own diff settings say.
+const DIFF = ['diff', '--no-relative', '--no-ext-diff', '--no-textconv', '--no-color']
 
 type Diff = { stat: string; patch: string; added: string[]; truncated: boolean }
 

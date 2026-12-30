@@ -399,3 +399,19 @@ test('revert restores files whose names git could read as a pattern', async () =
   for (const n of names) assert.equal(readFileSync(join(dir, n), 'utf8'), 'one\n', n)
   rmSync(dir, { recursive: true, force: true })
 })
+
+test('the person\'s own diff settings stay out of the patch and can\'t break the diff or the revert', async () => {
+  const { dir, io, sh, put } = project()
+  const snap = await take(io, 'settings')
+  put('a.txt', 'two\n')
+  const plain = await diffSince(io, snap)
+  assert.match(plain.patch, /-one\n\+two/)
+  for (const [key, value] of [['color.ui', 'always'], ['diff.external', 'false'], ['diff.broken.textconv', 'false']] as const) {
+    sh('config', key, value)
+    if (key.endsWith('textconv')) put('.git/info/attributes', '*.txt diff=broken\n')
+    assert.deepEqual(await diffSince(io, snap), plain, key)
+  }
+  await revert(io, snap)
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one\n')
+  rmSync(dir, { recursive: true, force: true })
+})
