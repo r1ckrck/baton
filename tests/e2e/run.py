@@ -7,7 +7,7 @@ Roster stays off in the Claude Code session, so no check writes a mirror to hall
        hall), and main is the real model (a few small Claude turns), told to make the Agent call; the fake axon stays
 Leaves nothing behind: its temporary project, its session transcripts and its ~/.claude/baton records are removed.
 """
-import json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import html, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 import pexpect, pyte
 
 BATON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -258,7 +258,7 @@ def scenario_cancel(s):
     s.key('x', 2)
     try:
         _, blob = s.wait_row(r'<status>killed</status>', 40, n)
-        assert 'stopped by the person, before axon finished' in blob and '+started' in blob, f'no stopped report with its diff:\n{blob}'
+        assert 'stopped by the person, before the handoff finished' in blob and '+started' in blob, f'no stopped report with its diff:\n{blob}'
         time.sleep(6)
         log = s.fake_log()
         assert 'aborted' in log or 'stdin closed' in log or 'signal' in log, log
@@ -333,6 +333,52 @@ def scenario_task_stop(s):
     _, blob = s.wait_row(r'Async agent launched|still running', 20, k)
     assert 'Async agent launched' in blob, f'the next handoff was refused:\n{blob[:600]}'
     s.wait_row(r'Done: Goal: next one', 30, k)
+
+
+def report_of(task):
+    return open(os.path.join(RECORDS, task, 'result.md')).read().strip()
+
+
+def scenario_long_check(s):
+    # Longer than the 40 s of its own time that Claude Code gives a step (10 s in some builds).
+    n = handoff(s, 'Goal: quick\\nChecks:\\n- sleep 45\\n- sleep 5; echo second; false')
+    _, blob = s.wait_row(r'data from a local agent', 90, n)
+    task = re.search(r'Task (\w+): done', blob).group(1)
+    assert '`sleep 45`: exit 0' in blob and '`sleep 5; echo second; false`: exit 1' in blob, blob
+    assert report_of(task) in html.unescape(blob), f'result.md is not what main got:\n{report_of(task)}\n---\n{blob}'
+
+
+def scenario_stop_check(s):
+    # A stop while a check runs, long after axon finished: the check ends, the report says so, and the next handoff starts.
+    check = f'sleep {100000 + os.getpid()}'
+    running = lambda: subprocess.run(['pgrep', '-f', check], capture_output=True, text=True).stdout.split()
+    n = handoff(s, f'Goal: quick\\nChecks:\\n- echo first\\n- {check}\\n- echo never')
+    _, blob = s.wait_row(r'Async agent launched', 20, n)
+    task = re.search(r'agentId: (\w+)', blob).group(1)
+    end = time.time() + 20
+    while not running() and time.time() < end:
+        time.sleep(0.5)
+    assert running(), 'the check never started'
+    m = handoff(s, 'Goal: too early')
+    s.wait_row(r'is still running', 20, m)
+    m = len(s.rows())
+    s.type(f'stop: {task}')
+    s.wait_row(r'Successfully stopped', 20, m)
+    end = time.time() + 15
+    while running() and time.time() < end:
+        time.sleep(0.5)
+    left = running()
+    for p in left:
+        os.kill(int(p), 9)
+    assert not left, 'the check still runs after the stop'
+    k = handoff(s, 'Goal: next one')
+    s.wait_row(r'Done: Goal: next one', 30, k)
+    text = report_of(task)
+    for part in ['stopped by the person, before the handoff finished (axon had finished; its checks had not)', "axon's answer:\nDone: ", '`echo first`: exit 0', f'`{check}`: did not finish']:
+        assert part in text, f'the stopped report lacks {part!r}:\n{text}'
+    assert '`echo never`' not in text, f'a check ran after the stop:\n{text}'
+    _, blob = s.wait_row(r'<status>killed</status>', 20, m)
+    assert 'stopped by the person, before the handoff finished' in blob, f'main did not get the stopped report:\n{blob}'
 
 
 def scenario_follow_up(s):
@@ -446,9 +492,9 @@ def scenario_like_real_stop(s):
 REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested, scenario_like_real_stop]}
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_garbled, scenario_question, scenario_live,
-                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop]}
+                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop, scenario_long_check, scenario_stop_check]}
 # A stopped agent stays in the task list, which moves the rows later scenarios navigate: these get a session of their own.
-FRESH = {'task_stop'}
+FRESH = {'task_stop', 'long_check', 'stop_check'}
 
 if __name__ == '__main__':
     SCENARIOS.update(REAL)

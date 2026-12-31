@@ -93,7 +93,7 @@ describe('report', () => {
   })
   test('never reads as done when axon did not finish', () => {
     const stopped = renderReport({ ...base, status: 'stopped', checks: [] })
-    expect(stopped).toContain('Task a1: stopped by the person, before axon finished')
+    expect(stopped).toContain('Task a1: stopped by the person, before the handoff finished')
     const interrupted = renderReport({ ...base, status: 'interrupted', why: 'axon exited with code 3', checks: [] })
     expect(interrupted).toContain('Task a1: interrupted, not done (axon exited with code 3)')
     expect(interrupted).not.toContain(': done')

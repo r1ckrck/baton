@@ -54,6 +54,8 @@ type Live = Saved & {
   gap: boolean
   question: { req: Rec; text: string } | null
   settled: { aborted: boolean } | null
+  /** This run's checks so far. */
+  checkRuns: CheckRun[]
   responses: Map<string, Rec>
   notes: string[]
   labelsRefused: number
@@ -391,15 +393,17 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
   }
 }
 
-/** The brief's checks, run as main's own Bash calls: Claude Code's permission rules and dialogs apply to them. */
-async function runChecks($: any, h: Live): Promise<CheckRun[]> {
-  const runs: CheckRun[] = []
+/**
+ * The brief's checks, run as main's own Bash calls: Claude Code's permission rules and dialogs apply to them. The step
+ * runs them itself: a hook has 40 s of its own time (10 in some builds), and only a `$` call of its own stops that clock.
+ */
+async function runChecks($: any, h: Live, signal: AbortSignal): Promise<void> {
   for (const cmd of h.checks) {
-    const ran: Rec = await $.agent.call({ tool: 'Bash', input: { command: `cd ${JSON.stringify(h.cwd)} && ${cmd}`, timeout: CHECK_TIMEOUT_MS, description: `baton check: ${cmd}`.slice(0, 80) } })
+    if (signal.aborted) return
+    const ran: Rec = await $.agent.call({ tool: 'Bash', input: { command: `cd ${JSON.stringify(h.cwd)} && ${cmd}`, timeout: CHECK_TIMEOUT_MS, description: `baton check: ${cmd}`.slice(0, 80) } }, { signal })
       .catch((err: unknown) => ({ deny: String(err) }))
-    runs.push(checkRun(cmd, ran))
+    h.checkRuns.push(ran.deny && signal.aborted ? { cmd, exitCode: null, output: '' } : checkRun(cmd, ran))
   }
-  return runs
 }
 
 async function report($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
@@ -419,7 +423,7 @@ async function report($: any, h: Live, out: Outcome, answer: string | null, stat
   const harness = h.session ? await $.fs.read(harnessLogPath(h.session)).catch(() => '') : ''
   const text = renderReport({
     person, task: h.task, status: out.status, why: out.why, answer, question: h.question?.text,
-    diff, checks: out.status === 'done' ? await runChecks($, h) : [], durationMs: Date.now() - h.runStart, model: axonModel,
+    diff, checks: h.checkRuns, durationMs: Date.now() - h.runStart, model: axonModel,
     tokens: stats?.tokens ? { input: stats.tokens.input, output: stats.tokens.output } : undefined,
     counters: countHarness(harness, h.runStart), notes: h.notes, session: h.session,
   })
@@ -489,7 +493,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const saved = await load($, agentId)
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
-    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, responses: new Map(), notes: [],
+    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, checkRuns: [], responses: new Map(), notes: [],
     labelsRefused: 0, runStart: Date.now(),
     unparsed: saved?.unparsed ?? { count: 0, first: '' }, // records from before 0.2.8 have none
   }
@@ -529,6 +533,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.labelsRefused = 0
   h.unparsed = { count: 0, first: '' }
   h.settled = null
+  h.checkRuns = []
   h.status = 'running'
   await save($, h)
   if (signal.aborted) return finish($, h, { status: 'stopped' })
@@ -558,7 +563,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
     if (!accepted.success) return finish($, h, { status: 'interrupted', why: `axon refused the prompt: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
     if (accepted.data?.disposition === 'handled') {
       h.notes.push('axon handled the prompt as a command; no run started')
-      return finish($, h, { status: 'done' })
+      return finishDone($, h, signal)
     }
   }
 
@@ -594,7 +599,14 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
   const statsId = await rpc($, h, { type: 'get_session_stats' })
   const got = (yield* follow($, h, signal, () => h.responses.has(answerId) && h.responses.has(statsId))) as Outcome | null
   if (got) return finish($, h, got)
-  return finish($, h, { status: 'done' }, h.responses.get(answerId)?.data?.text ?? null, h.responses.get(statsId)?.data ?? null)
+  return finishDone($, h, signal, h.responses.get(answerId)?.data?.text ?? null, h.responses.get(statsId)?.data ?? null)
+}
+
+/** axon is done: it ends, then the brief's checks run, while the handoff still counts as running. */
+async function finishDone($: any, h: Live, signal: AbortSignal, answer: string | null = null, stats: Rec | null = null): Promise<string> {
+  closeAxon($, h)
+  await runChecks($, h, signal)
+  return finish($, h, signal.aborted ? { status: 'stopped', why: 'axon had finished; its checks had not' } : { status: 'done' }, answer, stats)
 }
 
 /** A turn that threw: reported as interrupted, never left looking like it runs. */

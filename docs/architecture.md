@@ -19,7 +19,7 @@ baton registers the agent type `baton:pi`. When Claude Code's model starts one w
 1. **Spawn** (`agent.spawn`). Refused from inside another agent or while another handoff runs or starts. The slot is taken before the spawn goes on, so two calls in one message can't both pass. A handoff waiting on a question is dropped as interrupted when a new one starts. One whose agent ended unseen is stopped, and the spawn goes on.
 2. **Start.** baton takes the snapshot, then opens axon in the project with `--mode rpc`, the model setting and the name `baton-<task, first 8>`, and sends the labelled brief. `BATON_TASK` tells roster-pi to offer no hall tools and take no messages. `PI_KIT_STOP_JOBS=1` has pi-kit's shell stop the jobs it started when axon ends, and list the live ones in `<session>/jobs/running.json`.
 3. **Follow.** Each axon tool call ends the step with a call to baton's no-op tool `mcp__baton__pi`, because the engine draws a step only when it ends. The next step carries on with the same run. The view so shows axon's text and one row per tool call. Compactions, retries and failed tools become notices (ctrl+o).
-4. **Settle.** baton takes axon's answer and counters and ends axon (`endAxon`). It runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each), diffs against the snapshot and writes the report. A worker started at `session.start` does this, so it also works for a stopped step.
+4. **Settle.** baton takes axon's answer and counters and ends axon (`endAxon`). The step then runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each), and the handoff keeps the slot meanwhile. A worker started at `session.start` makes the diff and the report, so a stopped step gets one too.
 5. **Hand back**, through the agent's `SubagentHandback` tool where the session gives it one, else as the step's final text. A later engine turn with no new user line gets the same report, and axon doesn't run.
 
 A message typed to the agent while axon runs reaches axon when the run settles, before the report. A later message answers axon's question if it has one open; otherwise it is a follow-up, for which baton reopens the same axon session. The diff stays cumulative from the first snapshot.
@@ -27,7 +27,7 @@ A message typed to the agent while axon runs reaches axon when the run settles, 
 | Outcome | How baton knows | Report |
 |---|---|---|
 | done | axon settled, not aborted | answer, diff, checks |
-| stopped | the step's signal aborted (x on the row), or the agent's run ended while axon still ran (`turn.complete`, spawn check) | diff so far, no checks |
+| stopped | the step's signal aborted (x on the row), or the agent's run ended while axon still ran (`turn.complete`, spawn check) | diff so far, and the checks that had run |
 | interrupted | axon exited before settling, refused the prompt or aborted by itself; a read failed without an abort (a baton reload); baton threw | never says done |
 | question | a dialog other than "Goes live", without a timeout; axon answers one with a timeout itself | the question and how to answer; axon stays alive |
 

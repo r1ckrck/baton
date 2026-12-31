@@ -310,7 +310,7 @@ export type Report = {
 
 const STATUS_LINE: Record<Status, string> = {
   done: 'done',
-  stopped: 'stopped by the person, before axon finished',
+  stopped: 'stopped by the person, before the handoff finished',
   interrupted: 'interrupted, not done',
   question: 'waiting on a question to Claude Code',
 }
