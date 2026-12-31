@@ -128,7 +128,7 @@ export async function diffSince(io: Io, snap: Snapshot): Promise<Diff> {
 
 /**
  * Puts the working tree back as the snapshot holds it: changed and deleted files restored, added files removed.
- * Refuses when HEAD moved (Pi committed), since files alone can't undo a commit.
+ * Refuses when HEAD moved (axon committed), since files alone can't undo a commit.
  */
 export async function revert(io: Io, snap: Snapshot): Promise<{ restored: number; removed: string[] }> {
   const h = await head(io)

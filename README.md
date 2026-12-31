@@ -1,6 +1,6 @@
 # baton
 
-A Claude Code mod that hands a task to axon, a local [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) agent, as a native Claude Code subagent. Claude Code writes the brief, axon does the work on a local model, and Claude Code reviews what comes back. The handoff makes no Claude model call.
+A Claude Code mod that hands a task to axon, a coding agent built on [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), as a native Claude Code subagent. Claude Code writes the brief, axon does the work on a local model, and Claude Code reviews what comes back. The handoff makes no Claude model call.
 
 To Claude Code a handoff is an ordinary background subagent:
 - it has a row in the tasks list under the prompt, `baton:pi  local agent · <task>` (arrow down, Enter to open it, Esc back);
@@ -18,7 +18,7 @@ Choose the **user** scope; then start a new session. Update with `claude plugin 
 
 Needs:
 - **Claude Code 2.1.353 or later.** The mod API is early access, and baton depends on how this version runs subagents.
-- **axon** with a model it can reach: any provider Pi supports. axon is the author's Pi, with his own extensions, guard and model settings. To use a Pi of your own, put its path in the axon setting and its model in the model setting.
+- **axon** with a model it can reach: any provider Pi supports. axon is the author's own build of Pi. Plain Pi works too: put its path in the axon setting and its model in the model setting. Only axon counts harness events, stops the jobs it started when a handoff ends, and has the guard that declines going-live commands.
 - **git**, for the diff and the revert. Outside a repository the handoff still runs, without either.
 - **roster** (optional, same marketplace): with it, each handoff's brief and result are also recorded in hall, roster's message hub, for viewing.
 
@@ -28,7 +28,7 @@ Set them in `/plugin` → baton → configure.
 
 | Setting | Default | Is |
 |---|---|---|
-| axon | `~/.local/bin/axon` (`~/bin/axon.cmd` on Windows) | The axon command baton runs, or the path of another Pi |
+| axon | `~/.local/bin/axon` (`~/bin/axon.cmd` on Windows) | The axon command baton runs, or the path of plain Pi |
 | Model | `cortex/local/main` | The model a handoff runs on, as axon names it (`provider/model`) |
 | Your name | `r1ckrck` | Who the brief is labelled as coming from |
 
@@ -83,7 +83,7 @@ Records, the full patch included, live in `~/.claude/baton/<task>/`.
 |---|---|
 | Validate | `claude plugin validate .` |
 | Unit tests | `claude plugin test .` and `node --test tests/snapshot.node.ts` |
-| End to end | `python tests/e2e/run.py`: a real Claude Code session, off-screen, against a fake Pi (`tests/fixtures/fake-pi.mjs`). Needs `pexpect` and `pyte`. A test-only mod plays the main model, so it makes no model call. |
+| End to end | `python tests/e2e/run.py`: a real Claude Code session, off-screen, against a fake axon (`tests/fixtures/fake-axon.mjs`). Needs `pexpect` and `pyte`. A test-only mod plays the main model, so it makes no model call. |
 
 How it works: [`docs/architecture.md`](docs/architecture.md). Engine facts it relies on: [`docs/constraints.md`](docs/constraints.md).
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, piArgv, piCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, piName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -91,7 +91,7 @@ describe('report', () => {
       expect(t).toContain(part)
     }
   })
-  test('never reads as done when Pi did not finish', () => {
+  test('never reads as done when axon did not finish', () => {
     const stopped = renderReport({ ...base, status: 'stopped', checks: [] })
     expect(stopped).toContain('Task a1: stopped by the person, before axon finished')
     const interrupted = renderReport({ ...base, status: 'interrupted', why: 'axon exited with code 3', checks: [] })
@@ -145,9 +145,9 @@ describe('hall mirror', () => {
     expect(rosterTool([{ name: 'mcp__other__send' }], 'send')).toBe(undefined)
   })
   test('finds the handoff card\'s full address in roster\'s list, and nothing that only starts like it', () => {
-    const name = piName('a1b2c3d4e5f6')
+    const name = axonName('a1b2c3d4e5f6')
     expect(name).toBe('baton-a1b2c3d4')
-    const list = 'r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4ff · pi · busy\nr1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4 · pi · busy\nr1ckrck/r1ckrck-mbp/proj/main (you) · claude-code'
+    const list = 'r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4ff · axon · busy\nr1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4 · pi · busy\nr1ckrck/r1ckrck-mbp/proj/main (you) · claude-code'
     expect(addressIn(list, name)).toBe('r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4')
     expect(addressIn('r1ckrck/r1ckrck-mbp/proj/other · pi', name)).toBe(null)
   })
@@ -178,25 +178,25 @@ describe('starting a handoff', () => {
   })
 })
 
-describe('finding Pi', () => {
+describe('finding axon', () => {
   test('home is HOME, or USERPROFILE where Windows sets no HOME', () => {
     expect(homeFrom({ HOME: '/Users/r', USERPROFILE: 'C:\\Users\\r' })).toBe('/Users/r')
     expect(homeFrom({ USERPROFILE: 'C:\\Users\\r' })).toBe('C:\\Users\\r')
     expect(homeFrom({})).toBe('')
   })
   test('the command is BATON_PI, the option with ~ expanded, else the platform default', () => {
-    expect(piCommand({ env: '/x/fake', option: '~/p', home: '/h', platform: 'macos' })).toBe('/x/fake')
-    expect(piCommand({ option: '~/p', home: '/h', platform: 'macos' })).toBe('/h/p')
-    expect(piCommand({ option: '~\\bin\\pi.cmd', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\pi.cmd')
-    expect(piCommand({ option: '', home: '/h', platform: 'macos' })).toBe('/h/.local/bin/axon')
-    expect(piCommand({ option: '', home: '/h', platform: 'linux' })).toBe('/h/.local/bin/axon')
-    expect(piCommand({ option: '', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\axon.cmd')
+    expect(axonCommand({ env: '/x/fake', option: '~/p', home: '/h', platform: 'macos' })).toBe('/x/fake')
+    expect(axonCommand({ option: '~/p', home: '/h', platform: 'macos' })).toBe('/h/p')
+    expect(axonCommand({ option: '~\\bin\\pi.cmd', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\pi.cmd')
+    expect(axonCommand({ option: '', home: '/h', platform: 'macos' })).toBe('/h/.local/bin/axon')
+    expect(axonCommand({ option: '', home: '/h', platform: 'linux' })).toBe('/h/.local/bin/axon')
+    expect(axonCommand({ option: '', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\axon.cmd')
   })
   test('a .cmd starts under cmd.exe on Windows; anything else as it is', () => {
-    expect(piArgv('C:/u/bin/pi.cmd', ['--mode', 'rpc'], 'windows')).toEqual(['cmd.exe', '/d', '/s', '/c', 'C:/u/bin/pi.cmd', '--mode', 'rpc'])
-    expect(piArgv('C:/u/bin/pi.exe', ['--mode'], 'windows')).toEqual(['C:/u/bin/pi.exe', '--mode'])
-    expect(piArgv('/h/.local/bin/pi', ['--mode'], 'macos')).toEqual(['/h/.local/bin/pi', '--mode'])
-    expect(piArgv('C:/Users/John Doe/bin/pi.cmd', ['--mode'], 'windows')).toBe(null)
+    expect(axonArgv('C:/u/bin/axon.cmd', ['--mode', 'rpc'], 'windows')).toEqual(['cmd.exe', '/d', '/s', '/c', 'C:/u/bin/axon.cmd', '--mode', 'rpc'])
+    expect(axonArgv('C:/u/bin/axon.exe', ['--mode'], 'windows')).toEqual(['C:/u/bin/axon.exe', '--mode'])
+    expect(axonArgv('/h/.local/bin/axon', ['--mode'], 'macos')).toEqual(['/h/.local/bin/axon', '--mode'])
+    expect(axonArgv('C:/Users/John Doe/bin/axon.cmd', ['--mode'], 'windows')).toBe(null)
   })
 })
 
@@ -214,7 +214,7 @@ describe('jobs pi-kit leaves running', () => {
   })
 })
 
-describe('lines from Pi that are not JSON', () => {
+describe('lines from axon that are not JSON', () => {
   test('are counted in one note, with the first of them', () => {
     expect(unparsedNote(1, 'oops')).toBe('dropped 1 line from axon that wasn\'t JSON, so its rows or results may be missing (first: "oops")')
     expect(unparsedNote(3, 'x'.repeat(300))).toContain(`dropped 3 lines from axon that weren't JSON`)

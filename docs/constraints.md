@@ -1,6 +1,6 @@
 # Constraints
 
-Claude Code's mod engine (2.1.353), Pi's rpc mode and Windows, as tested. Read before you change `hooks/register.ts`.
+Claude Code's mod engine (2.1.353), axon's rpc mode and Windows, as tested. Read before you change `hooks/register.ts`.
 
 ## The agent and its steps
 - **A step answered without `next` makes no request**, and has no timeout while it yields a chunk at least every 60 s (seen for 15 min). baton yields every 30 s.
@@ -15,7 +15,7 @@ Claude Code's mod engine (2.1.353), Pi's rpc mode and Windows, as tested. Read b
 ## `$`
 - **A stopped step's `$` rejects every call**, a timer started from it included, and a timer of a hook that ended may never fire. Work that outlives a step goes to the worker started at `session.start`.
 - **`$` can't be stored in a variable**, only passed to a function declared at the top of the file.
-- **`$.clock.sleep` counts against the hook's time limit; waits on other `$` calls and yields don't.** Wait on Pi's output, and schedule delays with `$.clock.after`.
+- **`$.clock.sleep` counts against the hook's time limit; waits on other `$` calls and yields don't.** Wait on axon's output, and schedule delays with `$.clock.after`.
 - **A reload kills held children** (`$.process.open`). The old copy's read rejects without the step's signal aborting, which tells a reload from a cancel.
 - **`$.tool.list()` has no input schema for a plugin's tools**, so roster's version comes from `installed_plugins.json`. That is what's installed, not what the session loaded: one still running a roster before 0.4.8 would deliver a mirror as a message.
 
@@ -25,15 +25,15 @@ Claude Code's mod engine (2.1.353), Pi's rpc mode and Windows, as tested. Read b
 - Each block in a step needs its own `index` (text 0, tool 1, heartbeat 2); a shared one makes the call unparsable.
 - The block of older prompts in some views is the engine's: it copies the coordinator's typed prompts into every agent's transcript. baton can't change it.
 
-## Pi
+## axon
 - **rpc:** split stdout on LF only, because JSON strings may hold U+2028. The guard's live-command question arrives as a `confirm` titled "Goes live".
 - Don't pass `--thinking`: pi-kit sets the level per prompt.
-- **Ending Pi:** pi-kit stops what Pi's shell started, at Pi's exit and at SIGTERM. Pi needs up to pi-kit's `EXIT_GRACE_MS` for this, which `PI_EXIT_GRACE_MS` mirrors; a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to a Pi killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted Pi may still be ending beside a new handoff; a follow-up on the same session waits for it.
-- At session end only `$.process.close` runs. It ends Pi's tree; jobs outside that tree are pi-kit's exit handler's.
-- **Real Pi shares cortex with pi-kit's scored suites.** Run real-Pi checks only after pi-kit sends "gap open", keep them short, and send "done".
+- **Ending axon:** pi-kit stops what axon's shell started, at axon's exit and at SIGTERM. axon needs up to pi-kit's `EXIT_GRACE_MS` for this, which `AXON_EXIT_GRACE_MS` mirrors; a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to an axon killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted axon may still be ending beside a new handoff; a follow-up on the same session waits for it.
+- At session end only `$.process.close` runs. It ends axon's tree; jobs outside that tree are pi-kit's exit handler's.
+- **Real axon shares cortex with pi-kit's scored suites.** Run real-axon checks only after pi-kit sends "gap open", keep them short, and send "done".
 
 ## Windows
 - There is no HOME; use USERPROFILE.
 - Node can't start a `.cmd` without a shell, so baton runs `axon.cmd` under `cmd.exe /d /s /c`. `/s` strips the wrong quotes around a path with a space, so baton refuses such a path.
-- A signal ends `cmd.exe` at once, after which `taskkill /T` can't reach Pi under it, so taskkill runs first. `tasklist` says whether the pid is still Pi's.
+- A signal ends `cmd.exe` at once, after which `taskkill /T` can't reach axon under it, so taskkill runs first. `tasklist` says whether the pid is still axon's.
 - `$.process.signal` has no groups, and `taskkill /T` misses jobs started through Git Bash. pi-kit's shell ends those itself, or lists them in `running.json`.

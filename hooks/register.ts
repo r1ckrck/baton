@@ -1,9 +1,9 @@
 // baton: the agent type `baton:pi`. Claude Code starts it with the Agent tool; this module answers that agent's model
-// steps by running Pi in rpc mode, so the handoff is a native subagent that costs no Claude usage.
+// steps by running axon in rpc mode, so the handoff is a native subagent that costs no Claude usage.
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, piArgv, piCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, piName,
+  unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, axonArgv, axonCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, axonName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -26,30 +26,30 @@ type Saved = {
   session: string | null
   status: Status | 'running'
   mirrorBriefId: string | null
-  /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for Pi. */
+  /** User rows of the agent's conversation at the last turn baton ran; a turn with no new one carries nothing for axon. */
   userRows: number
   lastReport: string | null
-  /** Lines from Pi this run that weren't JSON, which baton can't read and so drops, and the first of them. */
+  /** Lines from axon this run that weren't JSON, which baton can't read and so drops, and the first of them. */
   unparsed: { count: number; first: string }
 }
 
-/** A handoff in this load of the module: the saved part plus the live Pi process. */
+/** A handoff in this load of the module: the saved part plus the live axon process. */
 type Live = Saved & {
   token: any
   split: JsonlSplitter
   pendingRead: Promise<Rec> | null
-  /** Pi's records read but not yet taken: a step ends at a tool call, the rest wait for the next step. */
+  /** axon's records read but not yet taken: a step ends at a tool call, the rest wait for the next step. */
   queue: Rec[]
-  /** True between a step that ended at a Pi tool call and the step that follows it. */
+  /** True between a step that ended at an axon tool call and the step that follows it. */
   following: boolean
-  /** Pi's process id, for its tree at a stop. */
+  /** axon's process id, for its tree at a stop. */
   pid: number | null
   /** This handoff's runs, counted, and the last one reported: one report per run. */
   run: number
   reportedRun: number
-  /** Pi has said something this run, and a new message of it has begun: the view separates the two. */
+  /** axon has said something this run, and a new message of it has begun: the view separates the two. */
   said: boolean
-  /** Pi's text since its last tool call, not yet shown. */
+  /** axon's text since its last tool call, not yet shown. */
   held: string
   gap: boolean
   question: { req: Rec; text: string } | null
@@ -64,9 +64,9 @@ type Outcome = { status: Status; why?: string }
 
 const CHECK_TIMEOUT_MS = 10 * 60_000
 const HEARTBEAT_MS = 30_000
-/** How long Pi gets to exit by itself, after its input closes and again after SIGTERM: mirrors pi-kit's EXIT_GRACE_MS
+/** How long axon gets to exit by itself, after its input closes and again after SIGTERM: mirrors pi-kit's EXIT_GRACE_MS
  * (extensions/core/line.ts), which covers leaving cortex's line and remote's shutdown. */
-const PI_EXIT_GRACE_MS = 10_000
+const AXON_EXIT_GRACE_MS = 10_000
 const handoffs = new Map<string, Live>()
 /** The handoff the one-at-a-time rule holds the slot for, from its spawn until its turn ends; agentId null while it spawns. */
 let slot: { agentId: string | null } | null = null
@@ -75,9 +75,9 @@ const SNAPSHOT_GONE = `snapshot is older than ${snapshot.KEEP_DAYS} days and gon
 const HANDBACK_TOOL = 'SubagentHandback'
 const ROW_TOOL = 'mcp__baton__pi' as const
 let home = ''
-/** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake Pi. */
-let piPath = ''
-let piModel = ''
+/** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake axon. */
+let axonPath = ''
+let axonModel = ''
 let platform = ''
 /** Git Bash, where pi-kit's shell runs on Windows: Git for Windows' own install, else a per-user one. */
 let gitBash = ''
@@ -118,30 +118,30 @@ function gitIo($: any, cwd: string): snapshot.Io {
  */
 type ReportJob = { stop?: boolean; run: number; h: Live; out: Outcome; answer: string | null; stats: Rec | null; resolve: (text: string) => void; reject: (err: unknown) => void }
 const reportJobs: ReportJob[] = []
-/** Pi processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
-type PiEnd = { token: string; pid: number | null; session: string | null; now: boolean }
-const piEnds: PiEnd[] = []
-/** Pi ends still running, by session file: a Pi reopened on that session waits, so the old end can't take its jobs. */
-const piEnding = new Map<string, Promise<void>>()
+/** axon processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
+type AxonEnd = { token: string; pid: number | null; session: string | null; now: boolean }
+const axonEnds: AxonEnd[] = []
+/** axon ends still running, by session file: an axon reopened on that session waits, so the old end can't take its jobs. */
+const axonEnding = new Map<string, Promise<void>>()
 let wakeWorker: (() => void) | null = null
 let workerUp = false
 
 async function reportWorker($: any): Promise<void> {
   workerUp = true
   for (;;) {
-    const end = piEnds.shift()
-    if (end) { void endPiOnce($, end); continue }
+    const end = axonEnds.shift()
+    if (end) { void endAxonOnce($, end); continue }
     const job = reportJobs.shift()
     if (!job) { await new Promise<void>((resolve) => { wakeWorker = resolve }); wakeWorker = null; continue }
     const h = job.h
     // One report per run: a second (a stop heard twice) or one for a run since replaced is dropped.
     if (job.run !== h.run || h.reportedRun === job.run) { job.resolve(h.lastReport ?? ''); continue }
     h.reportedRun = job.run
-    // A handoff whose agent was stopped outside a step: Pi ends first, so the diff is what Pi left.
+    // A handoff whose agent was stopped outside a step: axon ends first, so the diff is what axon left.
     if (job.stop) {
       if (h.token) await send($, h, { type: 'abort' }).catch(() => {})
-      const pi = takePi(h)
-      if (pi) await endPiOnce($, { ...pi, now: true })
+      const axon = takeAxon(h)
+      if (axon) await endAxonOnce($, { ...axon, now: true })
       h.following = false
     }
     await finishWork($, h, job.out, job.answer, job.stats).then(job.resolve, job.reject)
@@ -151,39 +151,39 @@ async function reportWorker($: any): Promise<void> {
 const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.after(ms, () => resolve()) })
 
 /**
- * Ends a Pi for certain. Its input is closed first: Pi then stops, leaves cortex's line and has pi-kit stop the jobs it
- * started (PI_KIT_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. A Pi
+ * Ends an axon for certain. Its input is closed first: axon then stops, leaves cortex's line and has pi-kit stop the
+ * jobs it started (PI_KIT_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. An axon
  * still there after the grace (for a stop, at once off Windows) gets SIGTERM, which runs the same cleanup, and SIGKILL
- * after a second grace; on Windows `taskkill /T`. Last, the job groups pi-kit still lists, for a Pi that died before
- * its cleanup. A Pi that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
+ * after a second grace; on Windows `taskkill /T`. Last, the job groups pi-kit still lists, for an axon that died before
+ * its cleanup. An axon that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
  */
-/** Runs endPi, known by its session file until it is done. */
-async function endPiOnce($: any, end: PiEnd): Promise<void> {
-  const ending = endPi($, end)
+/** Runs endAxon, known by its session file until it is done. */
+async function endAxonOnce($: any, end: AxonEnd): Promise<void> {
+  const ending = endAxon($, end)
   if (!end.session) return ending
-  piEnding.set(end.session, ending)
-  await ending.finally(() => { if (piEnding.get(end.session!) === ending) piEnding.delete(end.session!) })
+  axonEnding.set(end.session, ending)
+  await ending.finally(() => { if (axonEnding.get(end.session!) === ending) axonEnding.delete(end.session!) })
 }
 
-async function endPi($: any, end: PiEnd): Promise<void> {
+async function endAxon($: any, end: AxonEnd): Promise<void> {
   const { token, pid, session } = end
   const windows = platform === 'windows'
   await $.process.end({ token }).catch(() => {})
-  let gone = !end.now || windows ? await exited($, token, PI_EXIT_GRACE_MS) : false
+  let gone = !end.now || windows ? await exited($, token, AXON_EXIT_GRACE_MS) : false
   if (!gone && windows) {
-    // A signal ends cmd.exe at once, after which taskkill can no longer walk from it to Pi: taskkill only. Only TERM
-    // and KILL exist there, so `tasklist` says whether that pid is still Pi's cmd.exe (not a reuse).
+    // A signal ends cmd.exe at once, after which taskkill can no longer walk from it to axon: taskkill only. Only TERM
+    // and KILL exist there, so `tasklist` says whether that pid is still axon's cmd.exe (not a reuse).
     const listed: Rec = pid ? await $.process.run(['tasklist', '/NH', '/FI', `PID eq ${pid}`, '/FI', 'IMAGENAME eq cmd.exe']).catch(() => ({})) : {}
     if (pid && String(listed.stdout ?? '').includes(String(pid))) await $.process.run(['taskkill', '/T', '/F', '/PID', String(pid)]).catch(() => {})
   } else if (!gone) {
     gone = !(await $.process.signal({ token, signal: 'SIGTERM', to: 'group' }).then(() => true, () => false))
-    if (!gone && !(await exited($, token, PI_EXIT_GRACE_MS))) await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
+    if (!gone && !(await exited($, token, AXON_EXIT_GRACE_MS))) await $.process.signal({ token, signal: 'SIGKILL', to: 'group' }).catch(() => {})
   }
   await $.process.close({ token }).catch(() => {})
   if (session) await endLeftJobs($, session)
 }
 
-/** Whether Pi exits within `ms`: its output ends with the exit, or the token ends with it. */
+/** Whether axon exits within `ms`: its output ends with the exit, or the token ends with it. */
 async function exited($: any, token: string, ms: number): Promise<boolean> {
   const exit = (async () => {
     for (;;) if ('exit' in ((await $.process.read({ token })) as Rec)) return true
@@ -192,7 +192,7 @@ async function exited($: any, token: string, ms: number): Promise<boolean> {
 }
 
 /**
- * Ends the job groups pi-kit's shell still lists for a Pi session, then removes the list, so a later run never acts on
+ * Ends the job groups pi-kit's shell still lists for an axon session, then removes the list, so a later run never acts on
  * an old one: SIGTERM, then SIGKILL a second later (KILL first leaves an `npm run` server listening). On Windows through
  * Git Bash, whose groups taskkill can't see; a job with a Windows pid alone (PowerShell), or one whose Git Bash call
  * failed, by taskkill. "No such process" (exit 1) is the normal answer for a group already gone.
@@ -219,7 +219,7 @@ async function endLeftJobs($: any, session: string): Promise<void> {
   }
 }
 
-/** Marks a handoff stopped from outside its steps and has the worker stop Pi and write the report. */
+/** Marks a handoff stopped from outside its steps and has the worker stop axon and write the report. */
 function stopHandoff(h: Live, why?: string): void {
   h.status = 'stopped'
   freeSlot(h)
@@ -251,17 +251,17 @@ async function rpc($: any, h: Live, rec: Rec): Promise<string> {
   return id
 }
 
-async function openPi($: any, h: Live): Promise<void> {
+async function openAxon($: any, h: Live): Promise<void> {
   h.queue = []
-  const args = ['--mode', 'rpc', '--model', piModel, '--name', piName(h.task)]
+  const args = ['--mode', 'rpc', '--model', axonModel, '--name', axonName(h.task)]
   if (h.session) args.push('--session', h.session)
-  const argv = piArgv(piPath, args, platform)
-  if (!argv) throw new Error(`the axon path "${piPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
-  // The previous Pi of this session is still ending: it would end the new one's jobs, listed in the same file.
-  if (h.session) await piEnding.get(h.session)?.catch(() => {})
+  const argv = axonArgv(axonPath, args, platform)
+  if (!argv) throw new Error(`the axon path "${axonPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
+  // The previous axon of this session is still ending: it would end the new one's jobs, listed in the same file.
+  if (h.session) await axonEnding.get(h.session)?.catch(() => {})
   // A list left by an earlier run of this session would name groups that may since belong to something else.
   if (h.session) await $.fs.remove(runningJobsPath(h.session)).catch(() => {})
-  // PI_KIT_STOP_JOBS: pi-kit's shell stops the jobs it started when Pi ends, and lists the live ones for baton.
+  // PI_KIT_STOP_JOBS: pi-kit's shell stops the jobs it started when axon ends, and lists the live ones for baton.
   const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task, PI_KIT_STOP_JOBS: '1' } })
   h.token = opened.token
   h.pid = opened.pid ?? null
@@ -269,21 +269,21 @@ async function openPi($: any, h: Live): Promise<void> {
   h.pendingRead = null
 }
 
-/** Takes Pi off the handoff: nothing of baton's reads or writes it after this. */
-function takePi(h: Live): { token: string; pid: number | null; session: string | null } | null {
+/** Takes axon off the handoff: nothing of baton's reads or writes it after this. */
+function takeAxon(h: Live): { token: string; pid: number | null; session: string | null } | null {
   if (!h.token) return null
-  const pi = { token: h.token, pid: h.pid, session: h.session }
+  const axon = { token: h.token, pid: h.pid, session: h.session }
   h.token = null
   h.pendingRead = null
-  return pi
+  return axon
 }
 
-/** Lets go of Pi; the worker, whose `$` outlives this hook, makes sure it ends (at once when `now`, for a stop). */
-function closePi($: any, h: Live, now = false): void {
-  const pi = takePi(h)
-  if (!pi) return
-  if (!workerUp) { void $.process.close({ token: pi.token }).catch(() => {}); return }
-  piEnds.push({ ...pi, now })
+/** Lets go of axon; the worker, whose `$` outlives this hook, makes sure it ends (at once when `now`, for a stop). */
+function closeAxon($: any, h: Live, now = false): void {
+  const axon = takeAxon(h)
+  if (!axon) return
+  if (!workerUp) { void $.process.close({ token: axon.token }).catch(() => {}); return }
+  axonEnds.push({ ...axon, now })
   wakeWorker?.()
 }
 
@@ -292,7 +292,7 @@ function freeSlot(h: Live): void {
   if (slot && (slot.agentId === h.agentId || slot.agentId === null)) slot = null
 }
 
-/** Takes in one of Pi's records; returns a progress note to show, if any. */
+/** Takes in one of axon's records; returns a progress note to show, if any. */
 async function take($: any, h: Live, rec: Rec): Promise<string | null> {
   if (rec.type === 'response' && typeof rec.id === 'string') { h.responses.set(rec.id, rec); return null }
   if (rec.type === 'agent_settled') { h.settled = { aborted: !!rec.aborted }; return null }
@@ -305,7 +305,7 @@ async function take($: any, h: Live, rec: Rec): Promise<string | null> {
   const act = uiAction(rec)
   if (act.kind === 'decline-live') { await send($, h, act.response); h.notes.push(act.note); return act.note }
   if (act.kind === 'question') {
-    // Pi answers a dialog with a timeout on its own, so it can't wait for Claude Code.
+    // axon answers a dialog with a timeout on its own, so it can't wait for Claude Code.
     if (rec.timeout) { h.notes.push(`axon asked "${act.text.split('\n')[0]}" with a ${rec.timeout} ms timeout; it went on without an answer`); return 'asked a timed question' }
     h.question = { req: rec, text: act.text }
     return 'asked Claude Code a question'
@@ -320,7 +320,7 @@ const tick = ($: any, ms: number) => wait($, ms).then(() => 'tick' as const)
 type Row = { row: string }
 
 /**
- * Follows Pi until `until()` holds, it asks a question, or it goes away. Null means `until()` held. With `rows`, a Pi
+ * Follows axon until `until()` holds, it asks a question, or it goes away. Null means `until()` held. With `rows`, an axon
  * tool call ends the follow as a Row, to be shown as one step of the agent; the records after it wait in `h.queue`.
  */
 async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolean, rows = false): AsyncGenerator<any, Outcome | Row | null> {
@@ -329,7 +329,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
     stopped = true
     if (!h.token) return
     void send($, h, { type: 'abort' }).catch(() => {})
-    closePi($, h, true)
+    closeAxon($, h, true)
   }
   if (signal.aborted) onAbort()
   else signal.addEventListener('abort', onAbort, { once: true })
@@ -340,11 +340,11 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
       if (until()) return null
       const rec = h.queue.shift()
       if (rec) {
-        // Pi's own words, as they come: the agent's text in the view.
+        // axon's own words, as they come: the agent's text in the view.
         if (rec.type === 'message_start' && rec.message?.role === 'assistant') h.gap = true
         const delta = rec.type === 'message_update' && rec.assistantMessageEvent?.type === 'text_delta' ? rec.assistantMessageEvent.delta : null
         if (typeof delta === 'string') {
-          // Held until a tool call follows: Pi's last words are its answer, which the report carries.
+          // Held until a tool call follows: axon's last words are its answer, which the report carries.
           if (rows) h.held += (h.gap && h.said ? '\n\n' : '') + delta
           h.gap = false
           h.said = true
@@ -373,7 +373,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
         if (stopped) return { status: 'stopped' }
         return { status: 'interrupted', why: `baton lost axon: ${String(err).slice(0, 120)} (baton reloaded, or the session is closing)` }
       }
-      // A chunk now and then keeps the step's stream alive while Pi is silent. It carries no text: thinking is not
+      // A chunk now and then keeps the step's stream alive while axon is silent. It carries no text: thinking is not
       // drawn, and the engine counts its text as the agent's tokens.
       if (piece === 'tick') { yield { kind: 'thinking', index: 2, text: ' ' }; continue }
       h.pendingRead = null
@@ -422,7 +422,7 @@ async function report($: any, h: Live, out: Outcome, answer: string | null, stat
   const harness = h.session ? await $.fs.read(harnessLogPath(h.session)).catch(() => '') : ''
   const text = renderReport({
     person, task: h.task, status: out.status, why: out.why, answer, question: h.question?.text,
-    diff, checks: out.status === 'done' ? await runChecks($, h) : [], durationMs: Date.now() - h.runStart, model: piModel,
+    diff, checks: out.status === 'done' ? await runChecks($, h) : [], durationMs: Date.now() - h.runStart, model: axonModel,
     tokens: stats?.tokens ? { input: stats.tokens.input, output: stats.tokens.output } : undefined,
     counters: countHarness(harness, h.runStart), notes: h.notes, session: h.session,
   })
@@ -436,7 +436,7 @@ async function finish($: any, h: Live, out: Outcome, answer: string | null = nul
   freeSlot(h)
   if (h.unparsed.count) h.notes.push(unparsedNote(h.unparsed.count, h.unparsed.first))
   if (h.labelsRefused) h.notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
-  if (out.status !== 'question') closePi($, h)
+  if (out.status !== 'question') closeAxon($, h)
   if (!workerUp) return finishWork($, h, out, answer, stats)
   return new Promise((resolve, reject) => {
     reportJobs.push({ run: h.run, h, out, answer, stats, resolve, reject })
@@ -444,7 +444,7 @@ async function finish($: any, h: Live, out: Outcome, answer: string | null = nul
   })
 }
 
-/** Copies the brief (once) and this report into hall's thread for the Pi card, stored there and never delivered. */
+/** Copies the brief (once) and this report into hall's thread for the axon card, stored there and never delivered. */
 async function mirror($: any, h: Live, reportText: string): Promise<void> {
   try {
     const outcome = await mirrorNow($, h, reportText).catch((err) => `failed: ${String(err).slice(0, 200)}`)
@@ -463,11 +463,11 @@ async function mirrorNow($: any, h: Live, reportText: string): Promise<string> {
   const installed = await $.fs.read(`${home}/.claude/plugins/installed_plugins.json`).catch(() => '')
   const notReady = mirrorReady(send as any, installedVersion(installed, 'roster'))
   if (notReady) return `skipped: ${notReady} (${tools.length} tools seen${tools.some((t) => /roster/i.test(t.name)) ? `: ${tools.filter((t) => /roster/i.test(t.name)).map((t) => t.name).join(', ')}` : ''})`
-  // Pi has ended by now, so its card is offline: list offline cards too, in this project only.
+  // axon has ended by now, so its card is offline: list offline cards too, in this project only.
   const project = (h.snap?.root ?? h.cwd).split('/').filter(Boolean).pop() ?? ''
   const listed = await $.tool.call({ tool: list?.name ?? 'mcp__roster__list', online: false, project })
-  const to = addressIn(String(listed.text ?? ''), piName(h.task))
-  if (!to) return `skipped: no hall card for ${piName(h.task)} in project ${project}`
+  const to = addressIn(String(listed.text ?? ''), axonName(h.task))
+  if (!to) return `skipped: no hall card for ${axonName(h.task)} in project ${project}`
   if (!h.mirrorBriefId) {
     const sent = await $.tool.call({ tool: send!.name, to, kind: 'handoff', mirror: true, body: mirrorBody(h.texts[0] ?? '') })
     h.mirrorBriefId = messageIdOf(String(sent.text ?? ''))
@@ -511,12 +511,12 @@ async function typedRows($: any, agentId: string): Promise<string[]> {
   return (rows as Rec[]).filter((r) => r.role === 'user').map((r) => String(r.text ?? '').trim()).filter((t) => t && !t.startsWith('<system-reminder'))
 }
 
-/** One turn of a baton agent: start, continue or answer Pi, follow it to an outcome, and return the report. */
+/** One turn of a baton agent: start, continue or answer axon, follow it to an outcome, and return the report. */
 async function* turn($: any, agentId: string, description: string, cwd: string, signal: AbortSignal): AsyncGenerator<any, Row | string> {
   const users = await typedRows($, agentId)
   const lastUser = users.at(-1) ?? ''
   const h = await handoffFor($, agentId, description, cwd, lastUser)
-  // The engine starts a turn of its own (a nudge to report) with no new user line: report again, don't rerun Pi.
+  // The engine starts a turn of its own (a nudge to report) with no new user line: report again, don't rerun axon.
   if (h.lastReport !== null && users.length <= h.userRows) {
     if (slot?.agentId === agentId) slot = null
     return h.lastReport
@@ -546,9 +546,9 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   } else {
     const followUp = h.briefSent ? followUpText(lastUser) : null
     if (followUp !== null) h.texts.push(lastUser, followUp)
-    // A follow-up with no Pi session to resume (lost before Pi named it) starts over with the brief in front.
+    // A follow-up with no axon session to resume (lost before axon named it) starts over with the brief in front.
     const text = followUp === null ? labelBrief(lastUser, person) : h.session ? followUp : `${labelBrief(h.texts[0] ?? '', person)}\n\nFollow-up: ${followUp}`
-    if (!h.token) await openPi($, h)
+    if (!h.token) await openAxon($, h)
     const stateId = await rpc($, h, { type: 'get_state' })
     const promptId = await rpc($, h, { type: 'prompt', message: text })
     h.briefSent = true
@@ -568,7 +568,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   return yield* drive($, h, signal)
 }
 
-/** Follows the run itself: a Row at each Pi tool call, then the finished report. */
+/** Follows the run itself: a Row at each axon tool call, then the finished report. */
 async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any, Row | string> {
   const out = yield* follow($, h, signal, () => h.settled !== null, true)
   if (out && 'row' in out) { h.following = true; return out }
@@ -577,7 +577,7 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
   // `follow` set it; TypeScript still narrows it to the null set at the top of this turn.
   if ((h.settled as Live['settled'])?.aborted) return finish($, h, { status: 'interrupted', why: 'axon aborted the run' })
   // A message typed to the agent while it ran is folded into its next step by the engine, so no turn of its own follows:
-  // it goes to Pi now as a follow-up, and this report waits for that run.
+  // it goes to axon now as a follow-up, and this report waits for that run.
   const users = await typedRows($, h.agentId)
   if (users.length > h.userRows && h.token) {
     const typed = users.slice(h.userRows).join('\n\n')
@@ -612,12 +612,12 @@ async function failed($: any, agentId: string, err: unknown): Promise<string> {
 function fallbackReport(task: string, why: string): string {
   return renderReport({
     person, task, status: 'interrupted', why, answer: null, diff: { unavailable: 'baton failed before a diff' }, checks: [], durationMs: 0,
-    model: piModel, counters: {}, notes: [], session: null,
+    model: axonModel, counters: {}, notes: [], session: null,
   })
 }
 
 const AGENT_DESCRIPTION = [
-  "Call it directly from the main session: it is itself the subagent, axon, a local Pi agent on this machine's local model, at no Claude usage. Never start it from inside another agent.",
+  "Call it directly from the main session: it is itself the subagent, axon, a local agent on this machine's local model, at no Claude usage. Never start it from inside another agent.",
   'Prompt: a handoff brief (Goal; Key files; Decisions so far; What to return; a "Checks:" list of shell commands, one per line, run as your Bash calls after axon finishes).',
   "Result, as data: axon's answer, the diff since a start snapshot, the checks' output, a task id for revert. axon doesn't commit or go live.",
   "Don't edit the project while it runs: the diff covers the whole working tree. One at a time, in the background.",
@@ -635,12 +635,12 @@ export const register: Register = (on, options) => {
       const machine = 'C:\\Program Files\\Git\\bin\\bash.exe'
       gitBash = (await $.fs.exists(machine).catch(() => false)) || !local ? machine : `${local}\\Programs\\Git\\bin\\bash.exe`
     }
-    piPath = piCommand({ env: (await $.env.get('BATON_PI')) ?? undefined, option: opt('piPath'), home, platform })
-    piModel = opt('model') || 'cortex/local/main'
+    axonPath = axonCommand({ env: (await $.env.get('BATON_PI')) ?? undefined, option: opt('piPath'), home, platform })
+    axonModel = opt('model') || 'cortex/local/main'
     person = opt('person') || 'r1ckrck'
     await $.agent.register({
       name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
-      tools: [ROW_TOOL], background: true, omitClaudeMd: true, model: piModel,
+      tools: [ROW_TOOL], background: true, omitClaudeMd: true, model: axonModel,
     })
     await $.tool.register({
       name: 'pi',
@@ -681,7 +681,7 @@ export const register: Register = (on, options) => {
     for (const h of handoffs.values()) {
       if (h.status !== 'question' || h.agentId === r.agentId) continue
       h.question = null
-      closePi($, h)
+      closeAxon($, h)
       h.status = 'interrupted'
       await save($, h).catch(() => {})
     }
@@ -696,7 +696,7 @@ export const register: Register = (on, options) => {
     try {
       const live = handoffs.get(e.agentId)
       if (!live && e.index > 0) throw new Error('baton reloaded while the run was in progress, so axon is gone')
-      // A step after one that ended at a Pi tool call carries on with the same run; index 0 starts a new one.
+      // A step after one that ended at an axon tool call carries on with the same run; index 0 starts a new one.
       const step = live?.following && e.index > 0
         ? yield* drive($, live, next.signal)
         : yield* turn($, e.agentId, info.description, spawnCwd.get(e.agentId) || (await $.process.hookEnv()).CLAUDE_PROJECT_DIR || ((await $.env.get('PWD')) ?? ''), next.signal)
@@ -725,7 +725,7 @@ export const register: Register = (on, options) => {
     const saved = await load($, task)
     if (!saved) return { result: `baton: no handoff "${task}" in ${recordsDir()}.` }
     if (!saved.snap) return { result: `baton: handoff "${task}" has no snapshot (${saved.snapError ?? 'none taken'}).` }
-    // Only this load knows what runs; a saved "running" after a crash or restart is no live Pi.
+    // Only this load knows what runs; a saved "running" after a crash or restart is no live axon.
     const live = handoffs.get(saved.agentId)
     if (live?.token) return { result: `baton: handoff "${task}" still has axon ${live.status === 'question' ? 'waiting on a question' : 'running'}; stop it first.` }
     try {
@@ -750,7 +750,7 @@ export const register: Register = (on, options) => {
     return { deny: 'baton: no progress label for a local agent' } as any
   })
 
-  // A run that ends while its handoff still runs was stopped outside a step (during baton's row tool, say): Pi too.
+  // A run that ends while its handoff still runs was stopped outside a step (during baton's row tool, say): axon too.
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     const h = e.agentId ? handoffs.get(e.agentId) : undefined
@@ -758,7 +758,7 @@ export const register: Register = (on, options) => {
     return r
   })
 
-  // Session end: Pi goes with the session; the record says interrupted, since no one is left to tell.
+  // Session end: axon goes with the session; the record says interrupted, since no one is left to tell.
   on('session.end', async ($, e, next) => {
     for (const h of handoffs.values()) {
       if (!h.token) continue

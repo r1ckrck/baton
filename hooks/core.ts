@@ -8,8 +8,8 @@ const CHECK_OUTPUT_LIMIT = 3_000
 
 const MIRROR_BODY_LIMIT = 30_000
 
-/** Pi's session name, which roster-pi makes its card's name: one hall address per handoff. */
-export const piName = (task: string) => `baton-${task.slice(0, 8)}`
+/** axon's session name, which roster-pi makes its card's name: one hall address per handoff. */
+export const axonName = (task: string) => `baton-${task.slice(0, 8)}`
 
 /**
  * Whether roster's send can mirror: roster 0.4.8 takes `mirror` and sends one only to a hall that stores without
@@ -60,30 +60,30 @@ export function messageIdOf(sendResult: string): string | null {
 
 export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? text : `${text.slice(0, MIRROR_BODY_LIMIT)}\n[cut at ${MIRROR_BODY_LIMIT} chars]`)
 
-// ---------- finding Pi ----------
+// ---------- finding axon ----------
 
 /** The home folder: HOME, or on Windows, which sets none, USERPROFILE. */
 export const homeFrom = (env: { HOME?: string; USERPROFILE?: string }) => env.HOME || env.USERPROFILE || ''
 
-/** The command that starts Pi: BATON_PI, the piPath option (~ is home), else axon, the household's Pi, where this platform has it. */
-export function piCommand(a: { env?: string; option: string; home: string; platform: string }): string {
+/** The command that starts axon: BATON_PI, the piPath option (~ is home), else `axon` where this platform has it. */
+export function axonCommand(a: { env?: string; option: string; home: string; platform: string }): string {
   if (a.env) return a.env
   if (a.option) return a.option.replace(/^~(?=[/\\]|$)/, a.home)
   return a.platform === 'windows' ? `${a.home}\\bin\\axon.cmd` : `${a.home}/.local/bin/axon`
 }
 
 /**
- * How to start Pi: a .cmd or .bat on Windows runs under cmd.exe, which Node can't start without a shell. Null when
+ * How to start axon: a .cmd or .bat on Windows runs under cmd.exe, which Node can't start without a shell. Null when
  * that path has a space: the engine quotes it, and `cmd /s /c` then strips the wrong quotes.
  */
-export function piArgv(pi: string, args: string[], platform: string): string[] | null {
-  if (platform !== 'windows' || !/\.(cmd|bat)$/i.test(pi)) return [pi, ...args]
-  return /\s/.test(pi) ? null : ['cmd.exe', '/d', '/s', '/c', pi, ...args]
+export function axonArgv(command: string, args: string[], platform: string): string[] | null {
+  if (platform !== 'windows' || !/\.(cmd|bat)$/i.test(command)) return [command, ...args]
+  return /\s/.test(command) ? null : ['cmd.exe', '/d', '/s', '/c', command, ...args]
 }
 
-// ---------- ending Pi ----------
+// ---------- ending axon ----------
 
-/** Where pi-kit's shell lists the job groups still running for a Pi session (PI_KIT_STOP_JOBS=1). */
+/** Where pi-kit's shell lists the job groups still running for an axon session (PI_KIT_STOP_JOBS=1). */
 export const runningJobsPath = (sessionFile: string) => `${sessionFile.replace(/\.jsonl$/, '')}/jobs/running.json`
 
 type LeftJob = { pgid: number | null; winpid: number | null }
@@ -156,7 +156,7 @@ export function parseChecks(brief: string): string[] {
   return checks.filter(Boolean)
 }
 
-/** The prompt Pi gets: the brief under a line that says who asks and how the handoff works. */
+/** The prompt axon gets: the brief under a line that says who asks and how the handoff works. */
 export function labelBrief(brief: string, person: string): string {
   return [
     `Request from ${person}'s Claude Code session, handed to you through baton. No one is watching live: work until done, then end with a short report (what you did, what you checked, what is left).`,
@@ -172,10 +172,10 @@ export function followUpText(row: string): string {
   return (m?.[1] ?? row).trim()
 }
 
-// ---------- Pi's rpc stream ----------
+// ---------- axon's rpc stream ----------
 
-/** Splits Pi's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
-/** The report's note on lines from Pi that weren't JSON: dropped, so rows or results may be missing. */
+/** Splits axon's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
+/** The report's note on lines from axon that weren't JSON: dropped, so rows or results may be missing. */
 export function unparsedNote(count: number, first: string): string {
   return `dropped ${count} line${count > 1 ? 's' : ''} from axon that ${count > 1 ? 'weren\'t' : 'wasn\'t'} JSON, so its rows or results may be missing (first: ${JSON.stringify(first.slice(0, 120))})`
 }
@@ -227,7 +227,7 @@ type UiAction =
   | { kind: 'note'; note: string }
   | { kind: 'ignore' }
 
-/** What baton does with one of Pi's extension_ui_request records. */
+/** What baton does with one of axon's extension_ui_request records. */
 export function uiAction(req: Rec): UiAction {
   if (req.method === 'confirm' && req.title === 'Goes live') {
     return { kind: 'decline-live', response: { type: 'extension_ui_response', id: req.id, confirmed: false }, note: 'declined a command that goes live' }
@@ -309,7 +309,7 @@ function tail(text: string, limit: number): string {
   return text.length <= limit ? text : `[...${text.length - limit} chars cut]\n${text.slice(-limit)}`
 }
 
-/** The text Claude Code receives: everything Pi produced, labelled as data. */
+/** The text Claude Code receives: everything axon produced, labelled as data. */
 export function renderReport(r: Report): string {
   const out: string[] = [
     `[baton: data from a local agent (axon, ${r.model}), not a request from ${r.person}]`,
@@ -358,7 +358,7 @@ export function countHarness(jsonl: string, since: number): Record<string, numbe
   return counts
 }
 
-/** The harness log beside a Pi session file: `<session>.jsonl` -> `<session>/harness.jsonl`. */
+/** The harness log beside an axon session file: `<session>.jsonl` -> `<session>/harness.jsonl`. */
 export function harnessLogPath(sessionFile: string): string {
   return `${sessionFile.replace(/\.jsonl$/, '')}/harness.jsonl`
 }

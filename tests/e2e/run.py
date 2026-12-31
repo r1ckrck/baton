@@ -1,17 +1,17 @@
-"""End-to-end check of baton in a real Claude Code session, off-screen, with the fake Pi. No model calls.
+"""End-to-end check of baton in a real Claude Code session, off-screen, with the fake axon. No model calls.
 Needs pexpect and pyte (a scratch venv, never global). Prints PASS/FAIL per scenario; exit code 1 on any FAIL.
-Usage: python tests/e2e/run.py [scenario ...]   (default: all fake-Pi scenarios)
-       E2E_REAL=1 python tests/e2e/run.py real_edit real_live   real Pi on cortex (ask pi-kit for a gap first)
+Usage: python tests/e2e/run.py [scenario ...]   (default: all fake-axon scenarios)
+       E2E_REAL=1 python tests/e2e/run.py real_edit real_live   real axon on cortex (ask pi-kit for a gap first)
 Roster stays off in the Claude Code session, so no check writes a mirror to hall (live data).
        E2E_LIKE_REAL=1 python tests/e2e/run.py like_real   a session set up like r1ckrck's: auto mode, roster on (mirrors reach
-       hall), and main is the real model (a few small Claude turns), told to make the Agent call; the fake Pi stays
+       hall), and main is the real model (a few small Claude turns), told to make the Agent call; the fake axon stays
 Leaves nothing behind: its temporary project, its session transcripts and its ~/.claude/baton records are removed.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, threading, time
 import pexpect, pyte
 
 BATON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-FAKE_PI = os.path.join(BATON, 'tests', 'fixtures', 'fake-pi.mjs')
+FAKE_AXON = os.path.join(BATON, 'tests', 'fixtures', 'fake-axon.mjs')
 MAIN_MOD = os.path.join(BATON, 'tests', 'e2e', 'main-mod')
 RECORDS = os.path.expanduser('~/.claude/baton')
 
@@ -28,10 +28,10 @@ class Session:
         sh('add', '-A'); sh('commit', '-qm', 'base')
         self.real = os.environ.get('E2E_REAL') == '1'
         self.like_real = os.environ.get('E2E_LIKE_REAL') == '1'
-        env = {**os.environ, 'FAKE_PI_LOG': os.path.join(self.logs, 'fake-pi.log'),
+        env = {**os.environ, 'FAKE_AXON_LOG': os.path.join(self.logs, 'fake-axon.log'),
                'E2E_LOG': self.logs, 'GIT_TRACE': os.path.join(self.logs, 'git.log'), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         if not self.real:
-            env['BATON_PI'] = FAKE_PI
+            env['BATON_PI'] = FAKE_AXON
         # The installed baton stays off, so only this folder's copy runs.
         settings = '{"enabledPlugins":{"baton@r1ckrck-claude-mods":false}}' if self.like_real else \
             '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false,"baton@r1ckrck-claude-mods":false}}'
@@ -124,7 +124,7 @@ class Session:
 
     def fake_log(self):
         try:
-            return open(os.path.join(self.logs, 'fake-pi.log')).read()
+            return open(os.path.join(self.logs, 'fake-axon.log')).read()
         except FileNotFoundError:
             return ''
 
@@ -172,13 +172,13 @@ def scenario_edit(s):
         os.utime(f, (1700000000, 1700000000))
     n = handoff(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- cat new.txt\\n- false')
     _, blob = s.wait_row(r'<status>completed</status>', 60, n)
-    for part in ['not a request from r1ckrck', ': done', 'Edited changed.txt', '+new from fake pi', '+changed by fake pi',
+    for part in ['not a request from r1ckrck', ': done', 'Edited changed.txt', '+new from fake axon', '+changed by fake axon',
                  '`cat new.txt`: exit 0', '`false`: exit 1', 'Harness events: guard 1', 'tokens in 1200', 'revert tool with task']:
         assert part in blob, f'result lacks {part!r}:\n{blob}'
     task = task_of(blob)
     assert subprocess.run(['git', 'rev-parse', '--verify', f'refs/baton/{task}'], cwd=s.proj, capture_output=True).returncode == 0
     assert git('show', f'refs/baton/{task}:README.md') == '# E2E', 'the snapshot missed a fresh edit: the index copy lost its time'
-    assert 'BATON_TASK=' + task in s.fake_log(), 'Pi did not get BATON_TASK'
+    assert 'BATON_TASK=' + task in s.fake_log(), 'axon did not get BATON_TASK'
     assert "Request from r1ckrck's Claude Code session" in s.fake_log(), 'the brief was not labelled'
     n = len(s.rows())
     s.type(f'revert: {task}')
@@ -216,7 +216,7 @@ def scenario_nested(s):
     s.type('wrap: Goal: should not run SCENARIO:edit')
     _, blob = s.wait_row(r'wrapper got:', 40, n)
     assert 'start the local agent from the main session, not from inside another subagent' in blob, blob
-    assert 'should not run' not in s.fake_log(), 'Pi started from inside a subagent'
+    assert 'should not run' not in s.fake_log(), 'axon started from inside a subagent'
 
 
 def scenario_garbled(s):
@@ -274,9 +274,9 @@ def scenario_view(s):
     s.wait_screen('Slow run done after 8s', 40)
     time.sleep(2)
     text = s.text()
-    assert text.count('Slow run done after 8s') == 1, f'Pi\'s final answer shows more than once:\n{text}'
-    assert 'Working on step' in text, f'Pi\'s narration did not stream into the view:\n{text}'
-    assert 'baton - pi (MCP)' in text, 'no row per Pi tool call'
+    assert text.count('Slow run done after 8s') == 1, f'axon\'s final answer shows more than once:\n{text}'
+    assert 'Working on step' in text, f'axon\'s narration did not stream into the view:\n{text}'
+    assert 'baton - pi (MCP)' in text, 'no row per axon tool call'
     s.key('\x1b')
 
 
@@ -289,7 +289,7 @@ def alive(pid):
 
 
 def stopped_report(task, timeout=30):
-    # Pi ends before the report is written, so the record follows a few seconds after.
+    # axon ends before the report is written, so the record follows a few seconds after.
     end = time.time() + timeout
     while time.time() < end:
         try:
@@ -304,7 +304,7 @@ def stopped_report(task, timeout=30):
 
 
 def scenario_task_stop(s):
-    # TaskStop lands outside a step (the engine refuses the agent's next tool call); a Pi that ignores SIGTERM and a
+    # TaskStop lands outside a step (the engine refuses the agent's next tool call); an axon that ignores SIGTERM and a
     # background job in its own process group must still end, the stop must be reported, and a new handoff must start.
     flag = os.path.join(s.logs, 'slow-rows')
     open(flag, 'w').close()
@@ -326,7 +326,7 @@ def scenario_task_stop(s):
     left = [p for p in pids if alive(p)]
     for p in left:
         os.kill(p, 9)
-    assert not left, f'still running after the stop: {left} (Pi, its job)'
+    assert not left, f'still running after the stop: {left} (axon, its job)'
     os.remove(flag)
     assert stopped_report(task), f'no stopped record with its diff for {task}'
     k = handoff(s, 'Goal: next one')
@@ -345,8 +345,8 @@ def scenario_follow_up(s):
     _, blob = s.wait_row(r'Slow run done after 45s', 90, n + 2)
     print('  follow-up notes: ' + (re.search(r'Notes: [^\\]*', blob) or ['none'])[0], flush=True)
     log = s.fake_log()
-    assert log.count('cmd {"type":"prompt"') >= 2 and 'more please' in log, 'the follow-up never reached Pi'
-    assert log.count(' start ') == starts + 1, 'a message typed mid-run should reach the running Pi, not start another'
+    assert log.count('cmd {"type":"prompt"') >= 2 and 'more please' in log, 'the follow-up never reached axon'
+    assert log.count(' start ') == starts + 1, 'a message typed mid-run should reach the running axon, not start another'
     s.to_main()
 
 
@@ -357,7 +357,7 @@ def scenario_follow_up_after(s):
     m = len(s.rows())
     s.type(f'reply: {task_of(blob)} again please')
     s.wait_row(r'Done: again please', 60, m)
-    assert s.fake_log().count('--session') > resumed, 'a message to a finished handoff did not resume its Pi session'
+    assert s.fake_log().count('--session') > resumed, 'a message to a finished handoff did not resume its axon session'
 
 
 def scenario_reload(s):
@@ -393,8 +393,8 @@ def scenario_real_live(s):
 
 def scenario_like_real(s):
     n = len(s.rows())
-    # With E2E_REAL=1 too, the real Pi runs (it has a hall card, so the mirror can land): ask pi-kit for a gap first.
-    brief = ('Goal: create a file new.txt in this folder containing the single line new from fake pi. Do nothing else.' if s.real
+    # With E2E_REAL=1 too, the real axon runs (it has a hall card, so the mirror can land): ask pi-kit for a gap first.
+    brief = ('Goal: create a file new.txt in this folder containing the single line new from fake axon. Do nothing else.' if s.real
              else 'Goal: edit SCENARIO:edit') + '\\nChecks:\\n- cat new.txt'
     s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:pi", run_in_background true, description "e2e edit", '
            f'prompt "{brief}". Then wait for its result and reply with only its second line.')
@@ -402,7 +402,7 @@ def scenario_like_real(s):
     # Where hand-back is on, the notice only points at the report, which arrives as the agent's own message.
     _, blob = s.wait_row(r'not a request from r1ckrck', 30, n)
     print(note[:600] + '\n' + blob[:2500], flush=True)
-    assert 'not a request from r1ckrck' in blob and ': done' in blob and '+new from fake pi' in blob, f'the report did not reach main:\n{blob}'
+    assert 'not a request from r1ckrck' in blob and ': done' in blob and '+new from fake axon' in blob, f'the report did not reach main:\n{blob}'
     mirror = open(os.path.join(RECORDS, task_of(blob), 'mirror.txt')).read()
     print('  mirror: ' + mirror.strip(), flush=True)
     if s.real:
@@ -418,11 +418,11 @@ def scenario_like_real_nested(s):
            'prompt Goal: should not run SCENARIO:edit. Then report the tool result verbatim and stop." Then reply with what it reported.')
     _, blob = s.wait_row(r'start the local agent from the main session', 180, n)
     print(blob[:1200], flush=True)
-    assert 'should not run' not in s.fake_log(), 'Pi started from inside a subagent'
+    assert 'should not run' not in s.fake_log(), 'axon started from inside a subagent'
 
 
 def scenario_like_real_stop(s):
-    # The stop as r1ckrck's sessions make it: auto mode, a real main calling TaskStop while Pi works on.
+    # The stop as r1ckrck's sessions make it: auto mode, a real main calling TaskStop while axon works on.
     s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:pi", run_in_background true, description "e2e stuck", '
            'prompt "Goal: stuck SCENARIO:stubborn". Then reply only: started.')
     pids_file = os.path.join(s.proj, 'stubborn.pids')
@@ -439,7 +439,7 @@ def scenario_like_real_stop(s):
     left = [p for p in pids if alive(p)]
     for p in left:
         os.kill(p, 9)
-    assert not left, f'still running after the stop: {left} (Pi, its job)'
+    assert not left, f'still running after the stop: {left} (axon, its job)'
     assert stopped_report(task), f'no stopped record with its diff for {task}'
 
 

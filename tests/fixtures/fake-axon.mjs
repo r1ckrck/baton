@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A stand-in for `pi --mode rpc`: the commands and events baton uses, scripted by a word in the prompt.
+// A stand-in for `axon --mode rpc`: the commands and events baton uses, scripted by a word in the prompt.
 //   SCENARIO:edit      writes changed.txt and new.txt in the working folder, then finishes
 //   SCENARIO:question  asks an input question, finishes with the reply in its answer
 //   SCENARIO:live      asks the guard's "Goes live" confirm, finishes saying what it was told
@@ -10,17 +10,17 @@
 //                      as pi-kit's shell lists them; writes the three pids to stubborn.pids, then works on slowly
 //   SCENARIO:garbled   writes two lines that aren't JSON among its records, then finishes
 //   anything else      finishes at once
-// Logs its life and every command to $FAKE_PI_LOG (default ./fake-pi.log).
+// Logs its life and every command to $FAKE_AXON_LOG (default ./fake-axon.log).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const log = (what) => appendFileSync(process.env.FAKE_PI_LOG ?? 'fake-pi.log', `${new Date().toISOString()} pid=${process.pid} ${what}\n`)
+const log = (what) => appendFileSync(process.env.FAKE_AXON_LOG ?? 'fake-axon.log', `${new Date().toISOString()} pid=${process.pid} ${what}\n`)
 const emit = (rec) => process.stdout.write(JSON.stringify(rec) + '\n')
 const args = process.argv.slice(2)
 const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1] : null
-const sessionFile = resumed ?? join(tmpdir(), `fake-pi-${process.pid}.jsonl`)
+const sessionFile = resumed ?? join(tmpdir(), `fake-axon-${process.pid}.jsonl`)
 const harnessDir = sessionFile.replace(/\.jsonl$/, '')
 mkdirSync(harnessDir, { recursive: true })
 if (!resumed) writeFileSync(sessionFile, '')
@@ -41,7 +41,7 @@ function finish(text) {
   emit({ type: 'agent_settled', aborted: false })
 }
 
-// Pi streams a reply as deltas inside one assistant message, then runs its tool calls.
+// axon streams a reply as deltas inside one assistant message, then runs its tool calls.
 function say(text) {
   emit({ type: 'message_start', message: { role: 'assistant' } })
   for (const word of text.split(/(?<= )/)) emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: word } })
@@ -59,8 +59,8 @@ async function run(message) {
   const scenario = /SCENARIO:(\w+)(?:=(\d+))?/.exec(message)
   switch (scenario?.[1]) {
     case 'edit':
-      writeFileSync('changed.txt', 'changed by fake pi\n')
-      writeFileSync('new.txt', 'new from fake pi\n')
+      writeFileSync('changed.txt', 'changed by fake axon\n')
+      writeFileSync('new.txt', 'new from fake axon\n')
       harness('guard')
       say('Now I write the two files. ')
       emit({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'write', args: { path: 'new.txt' } })
@@ -93,7 +93,7 @@ async function run(message) {
       process.on('SIGTERM', () => log('ignored SIGTERM'))
       process.stdin.removeAllListeners('end')
       const job = spawn('sleep', ['600'], { detached: true, stdio: 'ignore' })
-      // An orphan in a group of its own, outside Pi's tree (as a Git Bash job is on Windows): only running.json finds it.
+      // An orphan in a group of its own, outside axon's tree (as a Git Bash job is on Windows): only running.json finds it.
       // sh prints the orphan's group and its pid as the OS knows it. In Git Bash both come from /proc: there $$ and $!
       // are Git Bash pids, and node's sh.pid is a Windows one.
       const line = process.platform === 'win32'

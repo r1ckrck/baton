@@ -1,35 +1,35 @@
 # Architecture
 
-baton makes a Pi run a native Claude Code subagent. That Pi is axon, the household's Pi, started by the command `axon`; what people read says axon, and these docs and the code say Pi.
+baton makes axon run a native Claude Code subagent. axon is a coding agent built on Pi, started by the command `axon`; plain Pi works in its place, without what pi-kit adds.
 
-baton registers the agent type `baton:pi`. When Claude Code's model starts one with the Agent tool, baton answers that agent's model step itself (`turn.step` without calling `next`): it runs Pi in rpc mode, follows it, and hands back a report as the agent's result.
+baton registers the agent type `baton:pi`. When Claude Code's model starts one with the Agent tool, baton answers that agent's model step itself (`turn.step` without calling `next`): it runs axon in rpc mode, follows it, and hands back a report as the agent's result.
 
 `hooks/core.ts` is pure logic, `hooks/snapshot.ts` the git snapshot, diff and revert (git passed in), and `hooks/register.ts` the hooks and all I/O.
 
 ## Rules
-- Claude Code orchestrates and reviews; Pi does the work. No Claude model is called for a handoff, so the engine's own progress label for the agent is refused too.
+- Claude Code orchestrates and reviews; axon does the work. No Claude model is called for a handoff, so the engine's own progress label for the agent is refused too.
 - Only main's own Agent call starts a handoff, never another subagent, and one runs at a time per session.
-- The brief is labelled as a request from the `person` setting's Claude Code session. The report, and any question Pi asks, is labelled as data.
-- Pi never runs a command that goes live: its guard's question is answered no.
+- The brief is labelled as a request from the `person` setting's Claude Code session. The report, and any question axon asks, is labelled as data.
+- axon never runs a command that goes live: its guard's question is answered no.
 - A reload, crash or session end is reported as interrupted, never as done.
 - Brief and result pass locally, so a handoff works without hall. hall only gets a copy for viewing.
 - The diff and the revert cover the whole working tree, so main doesn't edit while a handoff runs.
 
 ## A handoff
 1. **Spawn** (`agent.spawn`). Refused from inside another agent or while another handoff runs or starts. The slot is taken before the spawn goes on, so two calls in one message can't both pass. A handoff waiting on a question is dropped as interrupted when a new one starts. One whose agent ended unseen is stopped, and the spawn goes on.
-2. **Start.** baton takes the snapshot, then opens Pi in the project with `--mode rpc`, the model setting and the name `baton-<task, first 8>`, and sends the labelled brief. `BATON_TASK` tells roster-pi to offer no hall tools and take no messages. `PI_KIT_STOP_JOBS=1` has pi-kit's shell stop the jobs it started when Pi ends, and list the live ones in `<session>/jobs/running.json`.
-3. **Follow.** Each Pi tool call ends the step with a call to baton's no-op tool `mcp__baton__pi`, because the engine draws a step only when it ends. The next step carries on with the same run. The view so shows Pi's text and one row per tool call. Compactions, retries and failed tools become notices (ctrl+o).
-4. **Settle.** baton takes Pi's answer and counters and ends Pi (`endPi`). It runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each), diffs against the snapshot and writes the report. A worker started at `session.start` does this, so it also works for a stopped step.
-5. **Hand back**, through the agent's `SubagentHandback` tool where the session gives it one, else as the step's final text. A later engine turn with no new user line gets the same report, and Pi doesn't run.
+2. **Start.** baton takes the snapshot, then opens axon in the project with `--mode rpc`, the model setting and the name `baton-<task, first 8>`, and sends the labelled brief. `BATON_TASK` tells roster-pi to offer no hall tools and take no messages. `PI_KIT_STOP_JOBS=1` has pi-kit's shell stop the jobs it started when axon ends, and list the live ones in `<session>/jobs/running.json`.
+3. **Follow.** Each axon tool call ends the step with a call to baton's no-op tool `mcp__baton__pi`, because the engine draws a step only when it ends. The next step carries on with the same run. The view so shows axon's text and one row per tool call. Compactions, retries and failed tools become notices (ctrl+o).
+4. **Settle.** baton takes axon's answer and counters and ends axon (`endAxon`). It runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each), diffs against the snapshot and writes the report. A worker started at `session.start` does this, so it also works for a stopped step.
+5. **Hand back**, through the agent's `SubagentHandback` tool where the session gives it one, else as the step's final text. A later engine turn with no new user line gets the same report, and axon doesn't run.
 
-A message typed to the agent while Pi runs reaches Pi when the run settles, before the report. A later message answers Pi's question if it has one open; otherwise it is a follow-up, for which baton reopens the same Pi session. The diff stays cumulative from the first snapshot.
+A message typed to the agent while axon runs reaches axon when the run settles, before the report. A later message answers axon's question if it has one open; otherwise it is a follow-up, for which baton reopens the same axon session. The diff stays cumulative from the first snapshot.
 
 | Outcome | How baton knows | Report |
 |---|---|---|
-| done | Pi settled, not aborted | answer, diff, checks |
-| stopped | the step's signal aborted (x on the row), or the agent's run ended while Pi still ran (`turn.complete`, spawn check) | diff so far, no checks |
-| interrupted | Pi exited before settling, refused the prompt or aborted by itself; a read failed without an abort (a baton reload); baton threw | never says done |
-| question | a dialog other than "Goes live", without a timeout; Pi answers one with a timeout itself | the question and how to answer; Pi stays alive |
+| done | axon settled, not aborted | answer, diff, checks |
+| stopped | the step's signal aborted (x on the row), or the agent's run ended while axon still ran (`turn.complete`, spawn check) | diff so far, no checks |
+| interrupted | axon exited before settling, refused the prompt or aborted by itself; a read failed without an abort (a baton reload); baton threw | never says done |
+| question | a dialog other than "Goes live", without a timeout; axon answers one with a timeout itself | the question and how to answer; axon stays alive |
 
 ## The snapshot
 - It is a commit under `refs/baton/<task>`, untracked files included, ignored files left out. The first handoff after 14 days deletes it, and that handoff can't be reverted any more.
@@ -37,11 +37,11 @@ A message typed to the agent while Pi runs reaches Pi when the run settles, befo
 - The copy keeps the index's modification time. A newer one hides a change made in the second the index was written.
 - Assume-unchanged and skip-worktree marks are cleared in the copy, so changes to such files are in the diff and the revert.
 - A file whose `.gitattributes` rule changed after git last read it is stored as git has it until the file itself changes.
-- Revert refuses while this session holds the handoff's Pi, when HEAD moved, and when the snapshot was deleted.
+- Revert refuses while this session holds the handoff's axon, when HEAD moved, and when the snapshot was deleted.
 
 ## Where data lives
 | Data | Place |
 |---|---|
 | Records | `~/.claude/baton/<task>/`: `brief.md`, `state.json` (what survives a reload), `result.md`, `diff.patch` (the report's diff is cut at 12,000 characters), `mirror.txt`. The task id is the agent id. |
-| Pi's session and harness log | Pi's own session folder; the report gives the path |
-| hall's copy | After each report, the brief (once, kind `handoff`) and the report (kind `result`, in its thread), sent to the Pi card's address with roster's `mirror: true`: stored, never delivered. Skipped without roster 0.4.8 or when the card isn't listed; `mirror.txt` says why. |
+| axon's session and harness log | axon's own session folder; the report gives the path |
+| hall's copy | After each report, the brief (once, kind `handoff`) and the report (kind `result`, in its thread), sent to the axon card's address with roster's `mirror: true`: stored, never delivered. Skipped without roster 0.4.8 or when the card isn't listed; `mirror.txt` says why. |
