@@ -13,11 +13,13 @@ import pexpect, pyte
 BATON = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FAKE_AXON = os.path.join(BATON, 'tests', 'fixtures', 'fake-axon.mjs')
 MAIN_MOD = os.path.join(BATON, 'tests', 'e2e', 'main-mod')
+SLOW_HALL = os.path.join(BATON, 'tests', 'e2e', 'slow-hall')
+SLOW_GIT = os.path.join(BATON, 'tests', 'fixtures', 'slow-git')
 RECORDS = os.path.expanduser('~/.claude/baton')
 
 
 class Session:
-    def __init__(self):
+    def __init__(self, mods=(), slow_git=False, allow=()):
         self.proj = tempfile.mkdtemp(prefix='baton-e2e-')
         self.logs = tempfile.mkdtemp(prefix='baton-e2e-log-')
         self.records = []  # record folders a scenario wrote itself
@@ -32,15 +34,19 @@ class Session:
                'E2E_LOG': self.logs, 'GIT_TRACE': os.path.join(self.logs, 'git.log'), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         if not self.real:
             env['BATON_AXON'] = FAKE_AXON
+        if slow_git:
+            env.update(E2E_GIT=shutil.which('git'), PATH=SLOW_GIT + os.pathsep + env['PATH'])
         # The installed baton stays off, so only this folder's copy runs.
         settings = '{"enabledPlugins":{"baton@r1ckrck-claude-mods":false}}' if self.like_real else \
             '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false,"baton@r1ckrck-claude-mods":false}}'
+        if allow:
+            settings = json.dumps({**json.loads(settings), 'permissions': {'allow': list(allow)}})
         if self.like_real:
             del env['CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC']  # r1ckrck's sessions don't set it, and auto mode's checks need the traffic
         mode = 'auto' if self.like_real else 'default'
         self.screen = pyte.Screen(160, 50)
         self.stream = pyte.ByteStream(self.screen)
-        mods = ['--plugin-dir', BATON] + ([] if self.like_real else ['--plugin-dir', MAIN_MOD])
+        mods = ['--plugin-dir', BATON] + ([] if self.like_real else ['--plugin-dir', MAIN_MOD]) + [a for m in mods for a in ('--plugin-dir', m)]
         self.child = pexpect.spawn('claude', [*mods, '--permission-mode', mode,
                                               '--settings', settings],
                                    cwd=self.proj, env=env, dimensions=(50, 160))
@@ -348,6 +354,41 @@ def scenario_long_check(s):
     assert report_of(task) in html.unescape(blob), f'result.md is not what main got:\n{report_of(task)}\n---\n{blob}'
 
 
+def scenario_slow_hall(s):
+    # hall answers after 45 s: main has the report long before, and hall gets the same one.
+    n = handoff(s, 'Goal: edit SCENARIO:edit')
+    _, blob = s.wait_row(r'data from a local agent', 30, n)
+    hall = os.path.join(s.logs, 'hall.json')
+    assert not os.path.exists(hall), 'hall had its copy before main had the report'
+    task = re.search(r'Task (\w+): done', blob).group(1)
+    assert report_of(task) in html.unescape(blob), f'result.md is not what main got:\n{blob}'
+    sent = lambda: [m['body'].strip() for m in json.load(open(hall)) if m['kind'] == 'result'] if os.path.exists(hall) else []
+    end = time.time() + 60
+    while not sent() and time.time() < end:
+        time.sleep(1)
+    mirror = os.path.join(RECORDS, task, 'mirror.txt')
+    assert sent() == [report_of(task)], f'hall got {sent()}; mirror.txt: {open(mirror).read() if os.path.exists(mirror) else "none"}'
+
+
+def scenario_slow_diff(s):
+    n = handoff(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- echo checked')
+    _, blob = s.wait_row(r'data from a local agent', 90, n)
+    seconds = re.search(r'Duration (\S+)', blob).group(1)
+    assert ': done' in blob and '+new from fake axon' in blob and '`echo checked`: exit 0' in blob, blob
+    assert seconds.endswith('s') and int(seconds[:-1]) >= 45, f'git was not slow: {seconds}'
+
+
+def scenario_check_writes(s):
+    # The diff is axon's work, without what a check wrote after it.
+    n = handoff(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- touch by-check.txt')
+    _, blob = s.wait_row(r'data from a local agent', 60, n)
+    assert '`touch by-check.txt`: exit 0' in blob and os.path.exists(os.path.join(s.proj, 'by-check.txt')), f'the check did not write its file:\n{blob}'
+    task = re.search(r'Task (\w+): done', blob).group(1)
+    patch = open(os.path.join(RECORDS, task, 'diff.patch')).read()
+    assert '+new from fake axon' in patch and '+new from fake axon' in blob, blob
+    assert 'b/by-check.txt' not in patch + blob, f"the check's file is in the diff:\n{blob}"
+
+
 def scenario_stop_check(s):
     # A stop while a check runs, long after axon finished: the check ends, the report says so, and the next handoff starts.
     check = f'sleep {100000 + os.getpid()}'
@@ -492,9 +533,12 @@ def scenario_like_real_stop(s):
 REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scenario_like_real, scenario_like_real_nested, scenario_like_real_stop]}
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_garbled, scenario_question, scenario_live,
-                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop, scenario_long_check, scenario_stop_check]}
-# A stopped agent stays in the task list, which moves the rows later scenarios navigate: these get a session of their own.
-FRESH = {'task_stop', 'long_check', 'stop_check'}
+                                         scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop, scenario_long_check, scenario_stop_check,
+                                         scenario_slow_hall, scenario_slow_diff, scenario_check_writes]}
+# These get a session of their own, with these settings. A stopped agent stays in the task list, which moves the rows later
+# scenarios navigate.
+FRESH = {'task_stop': {}, 'long_check': {}, 'stop_check': {}, 'slow_hall': {'mods': [SLOW_HALL]}, 'slow_diff': {'slow_git': True},
+         'check_writes': {'allow': ['Bash(touch *)']}}
 
 if __name__ == '__main__':
     SCENARIOS.update(REAL)
@@ -505,7 +549,7 @@ if __name__ == '__main__':
         for name in names:
             try:
                 if name in FRESH:
-                    own = Session()
+                    own = Session(**FRESH[name])
                     try:
                         SCENARIOS[name](own)
                     finally:

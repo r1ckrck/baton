@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for git in run.py's slow_diff: baton's diff takes 45 s, every other command runs as usual.
+case " $* " in *' diff --no-relative '*' --binary '*) sleep 45 ;; esac
+exec "$E2E_GIT" "$@"

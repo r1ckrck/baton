@@ -54,7 +54,8 @@ type Live = Saved & {
   gap: boolean
   question: { req: Rec; text: string } | null
   settled: { aborted: boolean } | null
-  /** This run's checks so far. */
+  /** This run's diff, once taken, and its checks so far. */
+  diff: Report['diff'] | null
   checkRuns: CheckRun[]
   responses: Map<string, Rec>
   notes: string[]
@@ -115,14 +116,16 @@ function gitIo($: any, cwd: string): snapshot.Io {
 }
 
 /**
- * Reports are built by a worker that session.start starts with its own `$`, which outlives any one hook: a stopped
- * step's `$`, and a timer started from it, reject every call, so a stopped handoff could not report its diff.
+ * The worker that session.start starts with its own `$`, which outlives any one hook. It reports a stopped handoff, whose
+ * step's `$`, and a timer started from it, reject every call; it ends axon, and copies reports to hall.
  */
 type ReportJob = { stop?: boolean; run: number; h: Live; out: Outcome; answer: string | null; stats: Rec | null; resolve: (text: string) => void; reject: (err: unknown) => void }
 const reportJobs: ReportJob[] = []
 /** axon processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
 type AxonEnd = { token: string; pid: number | null; session: string | null; now: boolean }
 const axonEnds: AxonEnd[] = []
+/** Reports to copy to hall, one after the other: a follow-up's copy needs the brief's message id from the first. */
+const hallCopies: { h: Live; text: string }[] = []
 /** axon ends still running, by session file: an axon reopened on that session waits, so the old end can't take its jobs. */
 const axonEnding = new Map<string, Promise<void>>()
 let wakeWorker: (() => void) | null = null
@@ -130,9 +133,12 @@ let workerUp = false
 
 async function reportWorker($: any): Promise<void> {
   workerUp = true
+  let copying = Promise.resolve()
   for (;;) {
     const end = axonEnds.shift()
     if (end) { void endAxonOnce($, end); continue }
+    const copy = hallCopies.shift()
+    if (copy) { copying = copying.then(() => mirror($, copy.h, copy.text)); continue }
     const job = reportJobs.shift()
     if (!job) { await new Promise<void>((resolve) => { wakeWorker = resolve }); wakeWorker = null; continue }
     const h = job.h
@@ -231,10 +237,12 @@ function stopHandoff(h: Live, why?: string): void {
 
 async function finishWork($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
   await save($, h)
+  h.diff ??= await takeDiff($, h)
   const text = await report($, h, out, answer, stats)
   h.lastReport = text
   await save($, h)
-  await mirror($, h, text)
+  hallCopies.push({ h, text })
+  wakeWorker?.()
   return text
 }
 
@@ -406,39 +414,57 @@ async function runChecks($: any, h: Live, signal: AbortSignal): Promise<void> {
   }
 }
 
-async function report($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
-  let diff: Report['diff'] = { unavailable: h.snapError ?? 'no snapshot was taken' }
-  if (h.snap && await snapshot.isDropped(gitIo($, h.cwd), h.snap).catch(() => false)) {
-    diff = { unavailable: `the start ${SNAPSHOT_GONE}` }
-  } else if (h.snap) {
-    try {
-      const d = await snapshot.diffSince(gitIo($, h.cwd), h.snap)
-      const patchFile = `${taskDir(h.task)}/diff.patch`
-      await $.fs.write(patchFile, d.patch)
-      diff = { stat: d.stat, patch: d.patch, patchFile, truncated: d.truncated }
-    } catch (err) {
-      diff = { unavailable: `the diff failed: ${String(err).slice(0, 300)}` }
-    }
+/** What changed since the start snapshot. */
+async function takeDiff($: any, h: Live): Promise<Report['diff']> {
+  if (!h.snap) return { unavailable: h.snapError ?? 'no snapshot was taken' }
+  if (await snapshot.isDropped(gitIo($, h.cwd), h.snap).catch(() => false)) return { unavailable: `the start ${SNAPSHOT_GONE}` }
+  try {
+    const d = await snapshot.diffSince(gitIo($, h.cwd), h.snap)
+    const patchFile = `${taskDir(h.task)}/diff.patch`
+    await $.fs.write(patchFile, d.patch)
+    return { stat: d.stat, patch: d.patch, patchFile, truncated: d.truncated }
+  } catch (err) {
+    return { unavailable: `the diff failed: ${String(err).slice(0, 300)}` }
   }
+}
+
+/** Takes the diff in the step. One cut short by a stop is left to the worker. */
+async function diffInStep($: any, h: Live, signal: AbortSignal): Promise<void> {
+  if (h.diff || signal.aborted) return
+  const diff = await takeDiff($, h)
+  if (!signal.aborted) h.diff = diff
+}
+
+async function report($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
   const harness = h.session ? await $.fs.read(harnessLogPath(h.session)).catch(() => '') : ''
+  const notes = [...h.notes]
+  if (h.unparsed.count) notes.push(unparsedNote(h.unparsed.count, h.unparsed.first))
+  if (h.labelsRefused) notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
   const text = renderReport({
     person, task: h.task, status: out.status, why: out.why, answer, question: h.question?.text,
-    diff, checks: h.checkRuns, durationMs: Date.now() - h.runStart, model: axonModel,
+    diff: h.diff ?? { unavailable: 'no diff was taken' }, checks: h.checkRuns, durationMs: Date.now() - h.runStart, model: axonModel,
     tokens: stats?.tokens ? { input: stats.tokens.input, output: stats.tokens.output } : undefined,
-    counters: countHarness(harness, h.runStart), notes: h.notes, session: h.session,
+    counters: countHarness(harness, h.runStart), notes, session: h.session,
   })
   await $.fs.write(`${taskDir(h.task)}/result.md`, text + '\n')
   return text
 }
 
-async function finish($: any, h: Live, out: Outcome, answer: string | null = null, stats: Rec | null = null): Promise<string> {
+/**
+ * Ends a run and returns its report. The step makes the report itself, so no wait on the worker can lose it (see
+ * runChecks); only a stopped step, whose `$` rejects every call, leaves it to the worker.
+ */
+async function finish($: any, h: Live, signal: AbortSignal, out: Outcome, answer: string | null = null, stats: Rec | null = null): Promise<string> {
+  if (out.status !== 'question') closeAxon($, h)
+  await diffInStep($, h, signal)
   h.status = out.status
   h.following = false
   freeSlot(h)
-  if (h.unparsed.count) h.notes.push(unparsedNote(h.unparsed.count, h.unparsed.first))
-  if (h.labelsRefused) h.notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
-  if (out.status !== 'question') closeAxon($, h)
-  if (!workerUp) return finishWork($, h, out, answer, stats)
+  if (!signal.aborted || !workerUp) {
+    const text = await finishWork($, h, out, answer, stats)
+    h.reportedRun = h.run
+    return text
+  }
   return new Promise((resolve, reject) => {
     reportJobs.push({ run: h.run, h, out, answer, stats, resolve, reject })
     wakeWorker?.()
@@ -453,7 +479,7 @@ async function mirror($: any, h: Live, reportText: string): Promise<void> {
     const before = await $.fs.read(file).catch(() => '')
     await $.fs.write(file, `${before}${new Date().toISOString()} ${outcome}\n`)
   } catch {
-    // The mirror is a copy for viewing; the handoff's result never waits on it.
+    // The mirror is a copy for viewing, made after the report is handed over.
   }
 }
 
@@ -493,7 +519,7 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const saved = await load($, agentId)
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
-    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, checkRuns: [], responses: new Map(), notes: [],
+    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, diff: null, checkRuns: [], responses: new Map(), notes: [],
     labelsRefused: 0, runStart: Date.now(),
     unparsed: saved?.unparsed ?? { count: 0, first: '' }, // records from before 0.2.8 have none
   }
@@ -533,10 +559,11 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.labelsRefused = 0
   h.unparsed = { count: 0, first: '' }
   h.settled = null
+  h.diff = null
   h.checkRuns = []
   h.status = 'running'
   await save($, h)
-  if (signal.aborted) return finish($, h, { status: 'stopped' })
+  if (signal.aborted) return finish($, h, signal, { status: 'stopped' })
   if (h.snap && !h.briefSent) await snapshot.dropOld(gitIo($, h.cwd)).catch((err: unknown) => { h.notes.push(`old snapshots not deleted: ${String(err).slice(0, 200)}`) })
 
   if (h.question && h.token) {
@@ -556,11 +583,11 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
     h.briefSent = true
     await notice($, agentId, followUp === null ? `started in ${h.cwd}` : `follow-up: ${followUp.slice(0, 120)}`)
     const started = (yield* follow($, h, signal, () => h.responses.has(stateId) && h.responses.has(promptId))) as Outcome | null
-    if (started) return finish($, h, started)
+    if (started) return finish($, h, signal, started)
     h.session = h.responses.get(stateId)?.data?.sessionFile ?? h.session
     await save($, h)
     const accepted = h.responses.get(promptId) ?? {}
-    if (!accepted.success) return finish($, h, { status: 'interrupted', why: `axon refused the prompt: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
+    if (!accepted.success) return finish($, h, signal, { status: 'interrupted', why: `axon refused the prompt: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
     if (accepted.data?.disposition === 'handled') {
       h.notes.push('axon handled the prompt as a command; no run started')
       return finishDone($, h, signal)
@@ -575,9 +602,9 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
   const out = yield* follow($, h, signal, () => h.settled !== null, true)
   if (out && 'row' in out) { h.following = true; return out }
   h.following = false
-  if (out) return finish($, h, out)
+  if (out) return finish($, h, signal, out)
   // `follow` set it; TypeScript still narrows it to the null set at the top of this turn.
-  if ((h.settled as Live['settled'])?.aborted) return finish($, h, { status: 'interrupted', why: 'axon aborted the run' })
+  if ((h.settled as Live['settled'])?.aborted) return finish($, h, signal, { status: 'interrupted', why: 'axon aborted the run' })
   // A message typed to the agent while it ran is folded into its next step by the engine, so no turn of its own follows:
   // it goes to axon now as a follow-up, and this report waits for that run.
   const users = await typedRows($, h.agentId)
@@ -589,31 +616,32 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
     h.settled = null
     const id = await rpc($, h, { type: 'prompt', message: reply })
     const sent = (yield* follow($, h, signal, () => h.responses.has(id))) as Outcome | null
-    if (sent) return finish($, h, sent)
+    if (sent) return finish($, h, signal, sent)
     const accepted = h.responses.get(id) ?? {}
-    if (!accepted.success) return finish($, h, { status: 'interrupted', why: `axon refused the follow-up: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
+    if (!accepted.success) return finish($, h, signal, { status: 'interrupted', why: `axon refused the follow-up: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
     if (accepted.data?.disposition !== 'handled') return yield* drive($, h, signal)
     h.notes.push('axon handled the follow-up as a command; no run started')
   }
   const answerId = await rpc($, h, { type: 'get_last_assistant_text' })
   const statsId = await rpc($, h, { type: 'get_session_stats' })
   const got = (yield* follow($, h, signal, () => h.responses.has(answerId) && h.responses.has(statsId))) as Outcome | null
-  if (got) return finish($, h, got)
+  if (got) return finish($, h, signal, got)
   return finishDone($, h, signal, h.responses.get(answerId)?.data?.text ?? null, h.responses.get(statsId)?.data ?? null)
 }
 
-/** axon is done: it ends, then the brief's checks run, while the handoff still counts as running. */
+/** axon is done: the diff is taken, then the brief's checks run, so what a check writes stays out of the diff. */
 async function finishDone($: any, h: Live, signal: AbortSignal, answer: string | null = null, stats: Rec | null = null): Promise<string> {
   closeAxon($, h)
+  await diffInStep($, h, signal)
   await runChecks($, h, signal)
-  return finish($, h, signal.aborted ? { status: 'stopped', why: 'axon had finished; its checks had not' } : { status: 'done' }, answer, stats)
+  return finish($, h, signal, signal.aborted ? { status: 'stopped', why: 'axon had finished; its checks had not' } : { status: 'done' }, answer, stats)
 }
 
-/** A turn that threw: reported as interrupted, never left looking like it runs. */
-async function failed($: any, agentId: string, err: unknown): Promise<string> {
+/** A turn that threw: reported as interrupted, or as stopped after a stop, never left looking like it runs. */
+async function failed($: any, agentId: string, signal: AbortSignal, err: unknown): Promise<string> {
   const why = `baton failed: ${String(err).slice(0, 300)}`
   const h = handoffs.get(agentId)
-  if (h) return finish($, h, { status: 'interrupted', why }).catch(() => fallbackReport(agentId, why))
+  if (h) return finish($, h, signal, signal.aborted ? { status: 'stopped' } : { status: 'interrupted', why }).catch(() => fallbackReport(agentId, why))
   if (slot?.agentId === agentId) slot = null
   return fallbackReport(agentId, why)
 }
@@ -721,7 +749,7 @@ export const register: Register = (on, options) => {
       }
       text = step
     } catch (err) {
-      text = await failed($, e.agentId, err)
+      text = await failed($, e.agentId, next.signal, err)
     }
     // Where Claude Code gives background agents a hand-back tool (a server-side switch), the report must go through
     // it; elsewhere the agent has none and its final text is the report.

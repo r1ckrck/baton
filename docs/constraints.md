@@ -15,7 +15,7 @@ Claude Code's mod engine (2.1.353), axon's rpc mode and Windows, as tested. Read
 ## `$`
 - **A stopped step's `$` rejects every call**, a timer started from it included, and a timer of a hook that ended may never fire. Work that outlives a step goes to the worker started at `session.start`.
 - **`$` can't be stored in a variable**, only passed to a function declared at the top of the file.
-- **A hook has 40 s of its own time per step, 10 s in some builds** (`HookBudget` in the engine's types). `$.clock` waits and waits on a plain promise, such as the report worker's, count; yields and other `$` calls in flight don't. Past it the engine drops baton's step and asks Claude's API for axon's model. So wait on axon's output or on a check, and schedule delays with `$.clock.after`.
+- **A hook has 40 s of its own time per step, 10 s in some builds** (`HookBudget` in the engine's types). `$.clock` waits and waits on a plain promise, such as the worker's, count; yields and other `$` calls in flight don't. Past it the engine drops baton's step and asks Claude's API for axon's model. So a step runs the diff, the checks and the report itself, and leaves the copy to hall to the worker. Schedule delays with `$.clock.after`.
 - **A reload kills held children** (`$.process.open`). The old copy's read rejects without the step's signal aborting, which tells a reload from a cancel.
 - **`$.tool.list()` has no input schema for a plugin's tools**, so roster's version comes from `installed_plugins.json`. That is what's installed, not what the session loaded: one still running a roster before 0.4.8 would deliver a mirror as a message.
 
