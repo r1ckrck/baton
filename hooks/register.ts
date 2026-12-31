@@ -3,7 +3,7 @@
 import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
-  unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, axonArgv, axonCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, axonName,
+  checkRun, unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, axonArgv, axonCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, axonName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
@@ -397,10 +397,7 @@ async function runChecks($: any, h: Live): Promise<CheckRun[]> {
   for (const cmd of h.checks) {
     const ran: Rec = await $.agent.call({ tool: 'Bash', input: { command: `cd ${JSON.stringify(h.cwd)} && ${cmd}`, timeout: CHECK_TIMEOUT_MS, description: `baton check: ${cmd}`.slice(0, 80) } })
       .catch((err: unknown) => ({ deny: String(err) }))
-    if (ran.deny) { runs.push({ cmd, exitCode: null, output: `not run: ${ran.deny}` }); continue }
-    const text = String(ran.text ?? '')
-    const code = ran.isError ? Number(/Exit code (\d+)/.exec(text)?.[1] ?? 1) : 0
-    runs.push({ cmd, exitCode: code, output: text })
+    runs.push(checkRun(cmd, ran))
   }
   return runs
 }
@@ -617,10 +614,10 @@ function fallbackReport(task: string, why: string): string {
 }
 
 const AGENT_DESCRIPTION = [
-  "Call it directly from the main session: it is itself the subagent, axon, a local agent on this machine's local model, at no Claude usage. Never start it from inside another agent.",
+  "Call it directly from the main session: it is itself the subagent, axon, a local agent on this machine's local model, at no Claude usage.",
   'Prompt: a handoff brief (Goal; Key files; Decisions so far; What to return; a "Checks:" list of shell commands, one per line, run as your Bash calls after axon finishes).',
   "Result, as data: axon's answer, the diff since a start snapshot, the checks' output, a task id for revert. axon doesn't commit or go live.",
-  "Don't edit the project while it runs: the diff covers the whole working tree. One at a time, in the background.",
+  "Don't edit the project while it runs: the diff covers the whole working tree. Run it in the background.",
 ].join(' ')
 
 export const register: Register = (on, options) => {

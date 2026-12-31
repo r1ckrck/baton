@@ -215,7 +215,7 @@ def scenario_nested(s):
     n = len(s.rows())
     s.type('wrap: Goal: should not run SCENARIO:edit')
     _, blob = s.wait_row(r'wrapper got:', 40, n)
-    assert 'start the local agent from the main session, not from inside another subagent' in blob, blob
+    assert 'refused: a handoff starts only from the main session' in blob, blob
     assert 'should not run' not in s.fake_log(), 'axon started from inside a subagent'
 
 
@@ -416,7 +416,7 @@ def scenario_like_real_nested(s):
     s.type('Start one general-purpose subagent with the Agent tool, model haiku, run_in_background false, description "e2e wrapper", '
            'prompt "Call the Agent tool once with subagent_type baton:pi, run_in_background true, description e2e wrapped, '
            'prompt Goal: should not run SCENARIO:edit. Then report the tool result verbatim and stop." Then reply with what it reported.')
-    _, blob = s.wait_row(r'start the local agent from the main session', 180, n)
+    _, blob = s.wait_row(r'refused: a handoff starts only from the main session', 180, n)
     print(blob[:1200], flush=True)
     assert 'should not run' not in s.fake_log(), 'axon started from inside a subagent'
 

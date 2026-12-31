@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  checkRun, JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -157,16 +157,25 @@ describe('hall mirror', () => {
   })
 })
 
+describe('checks', () => {
+  test('a check has its own exit code; one moved to the background at its timeout, or never run, has none', () => {
+    expect(checkRun('x', { text: 'fine', result: { stdout: 'fine' } }).exitCode).toBe(0)
+    expect(checkRun('x', { text: 'Exit code 4\nlate', isError: true }).exitCode).toBe(4)
+    expect(checkRun('x', { text: 'Command did not complete', result: { backgroundTaskId: 'b1' } })).toEqual({ cmd: 'x', exitCode: null, output: 'Command did not complete' })
+    expect(checkRun('x', { deny: 'no' })).toEqual({ cmd: 'x', exitCode: null, output: 'not run: no' })
+  })
+})
+
 describe('starting a handoff', () => {
   const running = { agentId: 'a1', description: 'local agent · fix x' }
   test('main starts one; a subagent may not', () => {
     expect(spawnRefusal({ resumeOf: null, slot: undefined })).toBe(null)
     expect(spawnRefusal({ parentAgentId: 'g1', resumeOf: null, slot: undefined })).toBe(
-      'baton: start the local agent from the main session, not from inside another subagent (call Agent with subagent_type baton:pi directly).')
+      'baton: refused: a handoff starts only from the main session.')
   })
   test('one at a time, and a resume of the same agent passes', () => {
-    expect(spawnRefusal({ resumeOf: null, slot: undefined, running })).toContain('"local agent · fix x" is still running')
-    expect(spawnRefusal({ resumeOf: null, slot: null })).toContain('another handoff is starting')
+    expect(spawnRefusal({ resumeOf: null, slot: undefined, running })).toBe('baton: refused: "local agent · fix x" is still running.')
+    expect(spawnRefusal({ resumeOf: null, slot: null })).toBe('baton: refused: another handoff is starting.')
     expect(spawnRefusal({ resumeOf: 'a1', slot: undefined, running })).toBe(null)
     expect(spawnRefusal({ resumeOf: 'a1', slot: 'a1' })).toBe(null)
     // A resume carries the spawning loop's id too; resumes stay allowed whoever sends them.

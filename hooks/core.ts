@@ -120,13 +120,13 @@ export function spawnRefusal(a: {
   running?: { agentId: string; description: string }
 }): string | null {
   if (a.parentAgentId && !a.resumeOf) {
-    return 'baton: start the local agent from the main session, not from inside another subagent (call Agent with subagent_type baton:pi directly).'
+    return 'baton: refused: a handoff starts only from the main session.'
   }
   // A slot still spawning (null) is busy for everyone: a new spawn has no agent id to match it.
   const busy = (a.slot === null || (a.slot !== undefined && a.slot !== a.resumeOf)) || (a.running && a.running.agentId !== a.resumeOf)
   if (!busy) return null
   const what = a.running ? `"${a.running.description}" is still running` : 'another handoff is starting'
-  return `baton: ${what}. Wait for its result or stop it (x on its row), then start another.`
+  return `baton: refused: ${what}.`
 }
 
 /** The row's label in the tasks list: says it is the local agent, once. */
@@ -282,6 +282,14 @@ export function isBatonLabelRequest(body: string, batonTexts: ReadonlySet<string
 export type Status = 'done' | 'stopped' | 'interrupted' | 'question'
 
 export type CheckRun = { cmd: string; exitCode: number | null; output: string }
+
+/** A check's outcome from its Bash call. One moved to the background at its timeout is still running: no exit code. */
+export function checkRun(cmd: string, ran: { deny?: unknown; text?: unknown; isError?: boolean; result?: unknown }): CheckRun {
+  if (ran.deny) return { cmd, exitCode: null, output: `not run: ${ran.deny}` }
+  const output = String(ran.text ?? '')
+  if ((ran.result as Rec | undefined)?.backgroundTaskId) return { cmd, exitCode: null, output }
+  return { cmd, exitCode: ran.isError ? Number(/Exit code (\d+)/.exec(output)?.[1] ?? 1) : 0, output }
+}
 
 export type Report = {
   person: string
