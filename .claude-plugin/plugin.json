@@ -1,6 +1,6 @@
 {
   "name": "baton",
-  "version": "0.2.11",
+  "version": "0.3.0",
   "description": "Claude Code hands a task to axon, a local coding agent built on Pi, as a native subagent, and gets back its answer, diff and checks as data.",
   "author": { "name": "r1ckrck" },
   "license": "GPL-3.0-only",

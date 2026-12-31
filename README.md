@@ -17,7 +17,7 @@ To Claude Code a handoff is an ordinary background subagent:
 Choose the **user** scope; then start a new session. Update with `claude plugin marketplace update r1ckrck-claude-mods` and `claude plugin update baton@r1ckrck-claude-mods`.
 
 Needs:
-- **Claude Code 2.1.353 or later.** The mod API is early access, and baton depends on how this version runs subagents.
+- **Claude Code 2.1.358 or later.** The mod API is early access, and baton depends on how this version runs subagents.
 - **axon** with a model it can reach: any provider Pi supports. axon is the author's own build of Pi. Plain Pi works too: put its path in the axon setting and its model in the model setting. Only axon counts harness events, stops the jobs it started when a handoff ends, and has the guard that declines going-live commands.
 - **git**, for the diff and the revert. Outside a repository the handoff still runs, without either.
 - **roster** (optional, same marketplace): with it, each handoff's brief and result are also recorded in hall, roster's message hub, for viewing.
