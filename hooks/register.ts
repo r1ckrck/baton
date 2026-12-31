@@ -2,7 +2,7 @@
 // steps by running axon in rpc mode, so the handoff is a native subagent that costs no Claude usage.
 import type { Register } from 'claude-code'
 import {
-  AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, harnessLogPath,
+  AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, repeatedReport, wrappedMessage, harnessLogPath,
   checkRun, unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, axonArgv, axonCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, axonName,
   renderReport, rosterTool, uiAction,
 } from './core.ts'
@@ -54,12 +54,19 @@ type Live = Saved & {
   gap: boolean
   question: { req: Rec; text: string } | null
   settled: { aborted: boolean } | null
-  /** This run's diff, once taken, and its checks so far. */
+  /** Messages main sent while axon ran, not yet given to axon. */
+  inbox: string[]
+  /** This run so far: whether axon finished, its answer and counters, the diff, and the checks. */
+  axonDone: boolean
+  answer: string | null
+  stats: Rec | null
   diff: Report['diff'] | null
   checkRuns: CheckRun[]
   responses: Map<string, Rec>
   notes: string[]
   labelsRefused: number
+  /** The worker has its report to make. */
+  reporting: boolean
   runStart: number
 }
 
@@ -119,7 +126,7 @@ function gitIo($: any, cwd: string): snapshot.Io {
  * The worker that session.start starts with its own `$`, which outlives any one hook. It reports a stopped handoff, whose
  * step's `$`, and a timer started from it, reject every call; it ends axon, and copies reports to hall.
  */
-type ReportJob = { stop?: boolean; run: number; h: Live; out: Outcome; answer: string | null; stats: Rec | null; resolve: (text: string) => void; reject: (err: unknown) => void }
+type ReportJob = { stop?: boolean; run: number; h: Live; out: Outcome; resolve: (text: string) => void; reject: (err: unknown) => void }
 const reportJobs: ReportJob[] = []
 /** axon processes to end: the worker's `$` outlives the hook that let go of them, so its timers still fire. */
 type AxonEnd = { token: string; pid: number | null; session: string | null; now: boolean }
@@ -128,6 +135,8 @@ const axonEnds: AxonEnd[] = []
 const hallCopies: { h: Live; text: string }[] = []
 /** axon ends still running, by session file: an axon reopened on that session waits, so the old end can't take its jobs. */
 const axonEnding = new Map<string, Promise<void>>()
+/** What each agent's latest turn began with, by agent id. */
+const begins = new Map<string, { turnId: string; text: string }>()
 let wakeWorker: (() => void) | null = null
 let workerUp = false
 
@@ -143,7 +152,7 @@ async function reportWorker($: any): Promise<void> {
     if (!job) { await new Promise<void>((resolve) => { wakeWorker = resolve }); wakeWorker = null; continue }
     const h = job.h
     // One report per run: a second (a stop heard twice) or one for a run since replaced is dropped.
-    if (job.run !== h.run || h.reportedRun === job.run) { job.resolve(h.lastReport ?? ''); continue }
+    if (job.run !== h.run || h.reportedRun === job.run) { h.reporting = false; job.resolve(h.lastReport ?? ''); continue }
     h.reportedRun = job.run
     // A handoff whose agent was stopped outside a step: axon ends first, so the diff is what axon left.
     if (job.stop) {
@@ -152,7 +161,8 @@ async function reportWorker($: any): Promise<void> {
       if (axon) await endAxonOnce($, { ...axon, now: true })
       h.following = false
     }
-    await finishWork($, h, job.out, job.answer, job.stats).then(job.resolve, job.reject)
+    await finishWork($, h, job.out).then(job.resolve, job.reject)
+    h.reporting = false
   }
 }
 
@@ -231,14 +241,15 @@ async function endLeftJobs($: any, session: string): Promise<void> {
 function stopHandoff(h: Live, why?: string): void {
   h.status = 'stopped'
   freeSlot(h)
-  reportJobs.push({ stop: true, run: h.run, h, out: { status: 'stopped', why }, answer: null, stats: null, resolve: () => {}, reject: () => {} })
+  h.reporting = true
+  reportJobs.push({ stop: true, run: h.run, h, out: { status: 'stopped', why }, resolve: () => {}, reject: () => {} })
   wakeWorker?.()
 }
 
-async function finishWork($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
+async function finishWork($: any, h: Live, out: Outcome): Promise<string> {
   await save($, h)
   h.diff ??= await takeDiff($, h)
-  const text = await report($, h, out, answer, stats)
+  const text = await report($, h, out)
   h.lastReport = text
   await save($, h)
   hallCopies.push({ h, text })
@@ -410,6 +421,9 @@ async function runChecks($: any, h: Live, signal: AbortSignal): Promise<void> {
     if (signal.aborted) return
     const ran: Rec = await $.agent.call({ tool: 'Bash', input: { command: `cd ${JSON.stringify(h.cwd)} && ${cmd}`, timeout: CHECK_TIMEOUT_MS, description: `baton check: ${cmd}`.slice(0, 80) } }, { signal })
       .catch((err: unknown) => ({ deny: String(err) }))
+    // Its files would land in the next handoff's diff.
+    const background = ran.result?.backgroundTaskId
+    if (background) await $.agent.call({ tool: 'TaskStop', input: { task_id: background } }).catch(() => null)
     h.checkRuns.push(ran.deny && signal.aborted ? { cmd, exitCode: null, output: '' } : checkRun(cmd, ran))
   }
 }
@@ -435,15 +449,19 @@ async function diffInStep($: any, h: Live, signal: AbortSignal): Promise<void> {
   if (!signal.aborted) h.diff = diff
 }
 
-async function report($: any, h: Live, out: Outcome, answer: string | null, stats: Rec | null): Promise<string> {
+async function report($: any, h: Live, out: Outcome): Promise<string> {
   const harness = h.session ? await $.fs.read(harnessLogPath(h.session)).catch(() => '') : ''
   const notes = [...h.notes]
   if (h.unparsed.count) notes.push(unparsedNote(h.unparsed.count, h.unparsed.first))
   if (h.labelsRefused) notes.push(`refused ${h.labelsRefused} progress-label request${h.labelsRefused > 1 ? 's' : ''} from Claude Code`)
+  // With a question open, the messages wait in the inbox for the run that follows its answer.
+  const waiting = out.status === 'question' ? h.inbox : h.inbox.splice(0)
+  if (waiting.length) notes.push(`${out.status === 'question' ? 'axon gets your message once its question is answered' : 'axon did not get your message, so send it again'}: ${waiting.map((m) => JSON.stringify(m.slice(0, 200))).join(', ')}`)
+  const stoppedAt = !h.axonDone ? undefined : h.checkRuns.filter((c) => c.exitCode !== null).length < h.checks.length ? 'axon had finished; its checks had not' : 'axon had finished'
   const text = renderReport({
-    person, task: h.task, status: out.status, why: out.why, answer, question: h.question?.text,
+    person, task: h.task, status: out.status, why: out.why ?? (out.status === 'stopped' ? stoppedAt : undefined), answer: h.answer, question: h.question?.text,
     diff: h.diff ?? { unavailable: 'no diff was taken' }, checks: h.checkRuns, durationMs: Date.now() - h.runStart, model: axonModel,
-    tokens: stats?.tokens ? { input: stats.tokens.input, output: stats.tokens.output } : undefined,
+    tokens: h.stats?.tokens ? { input: h.stats.tokens.input, output: h.stats.tokens.output } : undefined,
     counters: countHarness(harness, h.runStart), notes, session: h.session,
   })
   await $.fs.write(`${taskDir(h.task)}/result.md`, text + '\n')
@@ -454,19 +472,20 @@ async function report($: any, h: Live, out: Outcome, answer: string | null, stat
  * Ends a run and returns its report. The step makes the report itself, so no wait on the worker can lose it (see
  * runChecks); only a stopped step, whose `$` rejects every call, leaves it to the worker.
  */
-async function finish($: any, h: Live, signal: AbortSignal, out: Outcome, answer: string | null = null, stats: Rec | null = null): Promise<string> {
+async function finish($: any, h: Live, signal: AbortSignal, out: Outcome): Promise<string> {
   if (out.status !== 'question') closeAxon($, h)
   await diffInStep($, h, signal)
   h.status = out.status
   h.following = false
   freeSlot(h)
   if (!signal.aborted || !workerUp) {
-    const text = await finishWork($, h, out, answer, stats)
+    const text = await finishWork($, h, out)
     h.reportedRun = h.run
     return text
   }
+  h.reporting = true
   return new Promise((resolve, reject) => {
-    reportJobs.push({ run: h.run, h, out, answer, stats, resolve, reject })
+    reportJobs.push({ run: h.run, h, out, resolve, reject })
     wakeWorker?.()
   })
 }
@@ -519,8 +538,8 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   const saved = await load($, agentId)
   const h: Live = {
     ...(saved ?? newSaved(agentId, description, cwd, brief)),
-    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, diff: null, checkRuns: [], responses: new Map(), notes: [],
-    labelsRefused: 0, runStart: Date.now(),
+    token: null, split: new JsonlSplitter(), pendingRead: null, queue: [], following: false, pid: null, run: 0, reportedRun: -1, said: false, held: '', gap: false, question: null, settled: null, inbox: [], axonDone: false, answer: null, stats: null, diff: null, checkRuns: [], responses: new Map(), notes: [],
+    labelsRefused: 0, reporting: false, runStart: Date.now(),
     unparsed: saved?.unparsed ?? { count: 0, first: '' }, // records from before 0.2.8 have none
   }
   handoffs.set(agentId, h)
@@ -531,7 +550,10 @@ async function handoffFor($: any, agentId: string, description: string, cwd: str
   return h
 }
 
-/** The person's typed lines in an agent's conversation: user rows with text, not the engine's reminders. */
+/**
+ * The person's typed lines in an agent's conversation: user rows with text, not the engine's reminders. What main sends
+ * while the agent runs is not among them: that comes by `session.receive`, or as the text the next turn starts with.
+ */
 async function typedRows($: any, agentId: string): Promise<string[]> {
   const rows = (await $.session.messages({ agentId })) as unknown
   if (!Array.isArray(rows)) throw new Error(`baton could not read the agent's messages: ${JSON.stringify(rows).slice(0, 160)}`)
@@ -539,14 +561,15 @@ async function typedRows($: any, agentId: string): Promise<string[]> {
 }
 
 /** One turn of a baton agent: start, continue or answer axon, follow it to an outcome, and return the report. */
-async function* turn($: any, agentId: string, description: string, cwd: string, signal: AbortSignal): AsyncGenerator<any, Row | string> {
+async function* turn($: any, agentId: string, description: string, cwd: string, begin: string, signal: AbortSignal): AsyncGenerator<any, Row | string> {
   const users = await typedRows($, agentId)
-  const lastUser = users.at(-1) ?? ''
+  const message = wrappedMessage(begin)
+  const lastUser = message ?? users.at(-1) ?? ''
   const h = await handoffFor($, agentId, description, cwd, lastUser)
   // The engine starts a turn of its own (a nudge to report) with no new user line: report again, don't rerun axon.
-  if (h.lastReport !== null && users.length <= h.userRows) {
+  if (h.lastReport !== null && message === null && users.length <= h.userRows) {
     if (slot?.agentId === agentId) slot = null
-    return h.lastReport
+    return repeatedReport(h.lastReport, begin)
   }
   h.userRows = users.length
   h.lastReport = null
@@ -559,6 +582,9 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   h.labelsRefused = 0
   h.unparsed = { count: 0, first: '' }
   h.settled = null
+  h.axonDone = false
+  h.answer = null
+  h.stats = null
   h.diff = null
   h.checkRuns = []
   h.status = 'running'
@@ -605,16 +631,15 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
   if (out) return finish($, h, signal, out)
   // `follow` set it; TypeScript still narrows it to the null set at the top of this turn.
   if ((h.settled as Live['settled'])?.aborted) return finish($, h, signal, { status: 'interrupted', why: 'axon aborted the run' })
-  // A message typed to the agent while it ran is folded into its next step by the engine, so no turn of its own follows:
+  // A message to the agent while it ran is folded into its next step by the engine, so no turn of its own follows:
   // it goes to axon now as a follow-up, and this report waits for that run.
   const users = await typedRows($, h.agentId)
-  if (users.length > h.userRows && h.token) {
-    const typed = users.slice(h.userRows).join('\n\n')
+  if ((users.length > h.userRows || h.inbox.length) && h.token) {
+    const typed = [...users.slice(h.userRows).map(followUpText), ...h.inbox.splice(0)].join('\n\n')
     h.userRows = users.length
-    const reply = followUpText(typed)
-    h.texts.push(typed, reply)
+    h.texts.push(typed)
     h.settled = null
-    const id = await rpc($, h, { type: 'prompt', message: reply })
+    const id = await rpc($, h, { type: 'prompt', message: typed })
     const sent = (yield* follow($, h, signal, () => h.responses.has(id))) as Outcome | null
     if (sent) return finish($, h, signal, sent)
     const accepted = h.responses.get(id) ?? {}
@@ -626,15 +651,18 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
   const statsId = await rpc($, h, { type: 'get_session_stats' })
   const got = (yield* follow($, h, signal, () => h.responses.has(answerId) && h.responses.has(statsId))) as Outcome | null
   if (got) return finish($, h, signal, got)
-  return finishDone($, h, signal, h.responses.get(answerId)?.data?.text ?? null, h.responses.get(statsId)?.data ?? null)
+  h.answer = h.responses.get(answerId)?.data?.text ?? null
+  h.stats = h.responses.get(statsId)?.data ?? null
+  return finishDone($, h, signal)
 }
 
 /** axon is done: the diff is taken, then the brief's checks run, so what a check writes stays out of the diff. */
-async function finishDone($: any, h: Live, signal: AbortSignal, answer: string | null = null, stats: Rec | null = null): Promise<string> {
+async function finishDone($: any, h: Live, signal: AbortSignal): Promise<string> {
+  h.axonDone = true
   closeAxon($, h)
   await diffInStep($, h, signal)
   await runChecks($, h, signal)
-  return finish($, h, signal, signal.aborted ? { status: 'stopped', why: 'axon had finished; its checks had not' } : { status: 'done' }, answer, stats)
+  return finish($, h, signal, { status: signal.aborted ? 'stopped' : 'done' })
 }
 
 /** A turn that threw: reported as interrupted, or as stopped after a stop, never left looking like it runs. */
@@ -728,6 +756,18 @@ export const register: Register = (on, options) => {
     return r as any
   })
 
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId) begins.set(e.agentId, { turnId: e.turnId, text: e.text })
+    return next(e)
+  })
+
+  // main's message to a running agent, as the engine folds it into the agent's next step: axon gets it when it settles.
+  on('session.receive', async ($, e, next) => {
+    const h = e.agentId ? handoffs.get(e.agentId) : undefined
+    if (h?.status === 'running') h.inbox.push(e.text)
+    return next(e)
+  })
+
   on('turn.step', async function* ($, e, next) {
     if (!e.agentId) return yield* next(e)
     const info = (await $.agent.list()).find((a) => a.id === e.agentId)
@@ -739,7 +779,7 @@ export const register: Register = (on, options) => {
       // A step after one that ended at an axon tool call carries on with the same run; index 0 starts a new one.
       const step = live?.following && e.index > 0
         ? yield* drive($, live, next.signal)
-        : yield* turn($, e.agentId, info.description, spawnCwd.get(e.agentId) || (await $.process.hookEnv()).CLAUDE_PROJECT_DIR || ((await $.env.get('PWD')) ?? ''), next.signal)
+        : yield* turn($, e.agentId, info.description, spawnCwd.get(e.agentId) || (await $.process.hookEnv()).CLAUDE_PROJECT_DIR || ((await $.env.get('PWD')) ?? ''), begins.get(e.agentId)?.turnId === e.turnId ? begins.get(e.agentId)!.text : '', next.signal)
       if (typeof step !== 'string') {
         const input = { text: step.row }
         yield { kind: 'tool', index: 1, id: `toolu_baton_${e.turnId}_${e.index}`, name: ROW_TOOL }
@@ -768,6 +808,7 @@ export const register: Register = (on, options) => {
     // Only this load knows what runs; a saved "running" after a crash or restart is no live axon.
     const live = handoffs.get(saved.agentId)
     if (live?.token) return { result: `baton: handoff "${task}" still has axon ${live.status === 'question' ? 'waiting on a question' : 'running'}; stop it first.` }
+    if (live?.status === 'running' || live?.reporting) return { result: `baton: handoff "${task}" has not ended: its diff, checks or report are still being made. Revert once its report is there${live.reporting ? '' : ', or stop it first'}.` }
     try {
       if (await snapshot.isDropped(gitIo($, saved.cwd), saved.snap)) return { result: `baton: "${task}" can't be reverted: its ${SNAPSHOT_GONE}.` }
       const r = await snapshot.revert(gitIo($, saved.cwd), saved.snap)

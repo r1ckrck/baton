@@ -173,10 +173,24 @@ export function labelBrief(brief: string, person: string): string {
   ].join('\n')
 }
 
-/** The text of a line typed into the agent's view, which Claude Code wraps as a mid-turn message. */
+/** The words of a message to a running agent, which Claude Code wraps: typed in its view, or sent by main. Null for any other text. */
+export function wrappedMessage(text: string): string | null {
+  const m = /^The user sent a new message while you were working:\n([\s\S]*?)\n\nThis is how Claude Code surfaces/.exec(text)
+    ?? /^The coordinator sent a message while you were working:\n([\s\S]*)\n\nAddress this before completing your current task\.\s*$/.exec(text)
+  return m ? (m[1] ?? '').trim() : null
+}
+
+/** A user row's own words, without Claude Code's wrapping. */
 export function followUpText(row: string): string {
-  const m = /^The user sent a new message while you were working:\n([\s\S]*?)\n\nThis is how Claude Code surfaces/.exec(row)
-  return (m?.[1] ?? row).trim()
+  return wrappedMessage(row) ?? row.trim()
+}
+
+/** The answer to an agent turn that brought axon nothing: the last report again, never as if it were new. `text` is what the turn began with. */
+export function repeatedReport(report: string, text: string): string {
+  const why = text.trim()
+    ? `axon did not get this message, which came in a form baton can't read, so send it again: ${JSON.stringify(text.trim().slice(0, 300))}`
+    : 'this turn brought no message for axon. If you sent one, axon did not get it: send it again'
+  return `[baton: nothing new ran. ${why}. Below is the last run's report again.]\n\n${report}`
 }
 
 // ---------- axon's rpc stream ----------
@@ -283,11 +297,12 @@ export type Status = 'done' | 'stopped' | 'interrupted' | 'question'
 
 export type CheckRun = { cmd: string; exitCode: number | null; output: string }
 
-/** A check's outcome from its Bash call. One moved to the background at its timeout is still running: no exit code. */
+/** A check's outcome from its Bash call. One moved to the background, as at its time limit, has no exit code: baton ends it. */
 export function checkRun(cmd: string, ran: { deny?: unknown; text?: unknown; isError?: boolean; result?: unknown }): CheckRun {
   if (ran.deny) return { cmd, exitCode: null, output: `not run: ${ran.deny}` }
   const output = String(ran.text ?? '')
-  if ((ran.result as Rec | undefined)?.backgroundTaskId) return { cmd, exitCode: null, output }
+  const result = ran.result as Rec | undefined
+  if (result?.backgroundTaskId) return { cmd, exitCode: null, output: result.timedOutAfterMs ? `ended at its time limit, ${duration(result.timedOutAfterMs)}` : 'ended by baton: Claude Code had moved it to the background' }
   return { cmd, exitCode: ran.isError ? Number(/Exit code (\d+)/.exec(output)?.[1] ?? 1) : 0, output }
 }
 

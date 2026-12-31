@@ -56,6 +56,15 @@ export const register: Register = (on) => {
     return next(e)
   })
 
+  // While $E2E_LOG/slow-save exists, saving a handoff's result.md takes 4 s, so a stop can land in it (the engine lets a
+  // stopped hook run for 5 s more); `saving` says it began.
+  on('fs.write', async ($, e: any, next) => {
+    if (!logFile || !String(e.path).endsWith('/result.md') || !(await $.fs.exists(logFile.replace(/main\.jsonl$/, 'slow-save')))) return next(e)
+    await $.fs.write(logFile.replace(/main\.jsonl$/, 'saving'), '')
+    await new Promise<void>((resolve) => { $.clock.after(4_000, () => resolve()) })
+    return next(e)
+  })
+
   on('turn.step', async function* ($, e, next) {
     if (e.agentId) {
       // The wrapper agent of `wrap:`: its first step calls Agent with baton:pi, its next one reports what came back.

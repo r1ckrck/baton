@@ -19,10 +19,10 @@ baton registers the agent type `baton:pi`. When Claude Code's model starts one w
 1. **Spawn** (`agent.spawn`). Refused from inside another agent or while another handoff runs or starts. The slot is taken before the spawn goes on, so two calls in one message can't both pass. A handoff waiting on a question is dropped as interrupted when a new one starts. One whose agent ended unseen is stopped, and the spawn goes on.
 2. **Start.** baton takes the snapshot, then opens axon in the project with `--mode rpc`, the model setting and the name `baton-<task, first 8>`, and sends the labelled brief. `BATON_TASK` tells roster-pi to offer no hall tools and take no messages. `PI_KIT_STOP_JOBS=1` has pi-kit's shell stop the jobs it started when axon ends, and list the live ones in `<session>/jobs/running.json`.
 3. **Follow.** Each axon tool call ends the step with a call to baton's no-op tool `mcp__baton__pi`, because the engine draws a step only when it ends. The next step carries on with the same run. The view so shows axon's text and one row per tool call. Compactions, retries and failed tools become notices (ctrl+o).
-4. **Settle.** baton takes axon's answer and counters and ends axon (`endAxon`). The step then takes the diff, runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each), and writes the report. The handoff keeps the slot until the checks end. A stopped step can't call the engine any more, so a worker started at `session.start` makes its report.
+4. **Settle.** baton takes axon's answer and counters and ends axon (`endAxon`). The step then takes the diff, runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each; one still running then is ended), and writes the report. The handoff keeps the slot until the checks end. A stopped step can't call the engine any more, so a worker started at `session.start` makes its report.
 5. **Hand back**, through the agent's `SubagentHandback` tool where the session gives it one, else as the step's final text. A later engine turn with no new user line gets the same report, and axon doesn't run.
 
-A message typed to the agent while axon runs reaches axon when the run settles, before the report. A later message answers axon's question if it has one open; otherwise it is a follow-up, for which baton reopens the same axon session. The diff stays cumulative from the first snapshot.
+A message to the agent while axon runs, typed in its view or sent by main, reaches axon when the run settles, before the report. One that comes later in the run, such as during a check, starts a turn of its own after the report and goes to axon as a follow-up. A message axon didn't get is named in the report, and a turn that brings axon nothing repeats the last report under a line that says so. A later message answers axon's question if it has one open; otherwise it is a follow-up, for which baton reopens the same axon session. The diff stays cumulative from the first snapshot.
 
 | Outcome | How baton knows | Report |
 |---|---|---|
@@ -37,7 +37,7 @@ A message typed to the agent while axon runs reaches axon when the run settles, 
 - The copy keeps the index's modification time. A newer one hides a change made in the second the index was written.
 - Assume-unchanged and skip-worktree marks are cleared in the copy, so changes to such files are in the diff and the revert.
 - A file whose `.gitattributes` rule changed after git last read it is stored as git has it until the file itself changes.
-- Revert refuses while this session holds the handoff's axon, when HEAD moved, and when the snapshot was deleted.
+- Revert refuses until the handoff has ended (axon, checks and report), when HEAD moved, and when the snapshot was deleted.
 
 ## Where data lives
 | Data | Place |

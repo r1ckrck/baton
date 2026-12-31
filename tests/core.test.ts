@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  checkRun, JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  checkRun, JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, repeatedReport, wrappedMessage, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -24,6 +24,14 @@ describe('brief', () => {
     const wrapped = 'The user sent a new message while you were working:\nsteer two\n\nThis is how Claude Code surfaces messages the user sends mid-turn.'
     expect(followUpText(wrapped)).toBe('steer two')
     expect(followUpText('  plain reply ')).toBe('plain reply')
+  })
+  test('unwraps what main sends to a running agent, and says plainly when a turn brought axon nothing', () => {
+    expect(wrappedMessage('The coordinator sent a message while you were working:\nand this\n\ntoo\n\nAddress this before completing your current task.')).toBe('and this\n\ntoo')
+    expect(wrappedMessage('Goal: x')).toBe(null)
+    const nudged = repeatedReport('OLD', '')
+    expect(nudged.startsWith('[baton: nothing new ran.')).toBe(true)
+    expect(nudged.endsWith('OLD')).toBe(true)
+    expect(repeatedReport('OLD', 'Someone wrote: hi')).toContain('axon did not get this message, which came in a form baton can\'t read, so send it again: "Someone wrote: hi"')
   })
 })
 
@@ -161,7 +169,8 @@ describe('checks', () => {
   test('a check has its own exit code; one moved to the background at its timeout, or never run, has none', () => {
     expect(checkRun('x', { text: 'fine', result: { stdout: 'fine' } }).exitCode).toBe(0)
     expect(checkRun('x', { text: 'Exit code 4\nlate', isError: true }).exitCode).toBe(4)
-    expect(checkRun('x', { text: 'Command did not complete', result: { backgroundTaskId: 'b1' } })).toEqual({ cmd: 'x', exitCode: null, output: 'Command did not complete' })
+    expect(checkRun('x', { text: 'moved', result: { backgroundTaskId: 'b1', timedOutAfterMs: 600_000 } })).toEqual({ cmd: 'x', exitCode: null, output: 'ended at its time limit, 10m 0s' })
+    expect(checkRun('x', { text: 'moved', result: { backgroundTaskId: 'b1' } }).output).toContain('to the background')
     expect(checkRun('x', { deny: 'no' })).toEqual({ cmd: 'x', exitCode: null, output: 'not run: no' })
   })
 })

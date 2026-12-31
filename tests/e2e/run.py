@@ -19,7 +19,7 @@ RECORDS = os.path.expanduser('~/.claude/baton')
 
 
 class Session:
-    def __init__(self, mods=(), slow_git=False, allow=()):
+    def __init__(self, mods=(), slow_git=False, allow=(), env_extra=None):
         self.proj = tempfile.mkdtemp(prefix='baton-e2e-')
         self.logs = tempfile.mkdtemp(prefix='baton-e2e-log-')
         self.records = []  # record folders a scenario wrote itself
@@ -34,6 +34,7 @@ class Session:
                'E2E_LOG': self.logs, 'GIT_TRACE': os.path.join(self.logs, 'git.log'), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         if not self.real:
             env['BATON_AXON'] = FAKE_AXON
+        env.update(env_extra or {})
         if slow_git:
             env.update(E2E_GIT=shutil.which('git'), PATH=SLOW_GIT + os.pathsep + env['PATH'])
         # The installed baton stays off, so only this folder's copy runs.
@@ -345,6 +346,115 @@ def report_of(task):
     return open(os.path.join(RECORDS, task, 'result.md')).read().strip()
 
 
+def mirror_of(task):
+    path = os.path.join(RECORDS, task, 'mirror.txt')
+    wait_for(lambda: os.path.exists(path) and os.path.getsize(path), 30, 'mirror.txt')  # written after main has the report
+    return open(path).read()
+
+
+def launch(s, brief):
+    n = handoff(s, brief)
+    _, blob = s.wait_row(r'Async agent launched', 20, n)
+    return n, re.search(r'agentId: (\w+)', blob).group(1)
+
+
+def wait_for(ready, timeout, what):
+    end = time.time() + timeout
+    while not ready():
+        assert time.time() < end, f'never: {what}'
+        time.sleep(0.5)
+
+
+def stop(s, task):
+    m = len(s.rows())
+    s.type(f'stop: {task}')
+    s.wait_row(r'Successfully stopped', 20, m)
+
+
+def refused_revert(s, task):
+    m = len(s.rows())
+    s.type(f'revert: {task}')
+    _, blob = s.wait_row(r'baton: (handoff|reverted|revert of|.{0,40}can)', 20, m)
+    assert 'has not ended' in blob, f'the revert was not refused:\n{blob}'
+    assert os.path.exists(os.path.join(s.proj, 'new.txt')), "the revert took axon's file away"
+
+
+def scenario_message_mid_run(s):
+    # main's SendMessage while axon works reaches the same axon, and one report covers both.
+    n, task = launch(s, 'Goal: slow SCENARIO:slow=12')
+    time.sleep(3)
+    s.type(f'reply: {task} and this too')
+    s.wait_row(r'queued for delivery', 20, n)
+    _, blob = s.wait_row(r'<task-notification>', 60, n)
+    assert 'Done: and this too' in blob and s.fake_log().count(' start ') == 1, f'the message did not reach the running axon:\n{blob}'
+
+
+def scenario_message_in_check(s):
+    # main's SendMessage while a check runs reaches axon as a follow-up, after the report on the first run.
+    n, task = launch(s, 'Goal: quick\\nChecks:\\n- sleep 12')
+    time.sleep(3)
+    s.type(f'reply: {task} later one')
+    s.type(f'reply: {task} later two')
+    first, blob = s.wait_row(r'<task-notification>', 60, n)
+    assert 'Done: - sleep 12' in blob, blob
+    _, blob = s.wait_row(r'<task-notification>', 60, first + 1)
+    assert 'Done: later' in blob, f'the messages did not reach axon:\n{blob}'
+    if 'Done: later two' not in blob:
+        s.wait_row(r'Done: later two', 60, first + 2)
+    assert [m for m in re.findall(r'"message":"(later \w+)"', s.fake_log())] == ['later one', 'later two'], s.fake_log()
+
+
+def scenario_check_limit(s):
+    # Claude Code moves a command to the background at its time limit (5 s here): the check is ended there.
+    ticks = os.path.join(s.proj, 'ticks.txt')
+    n = handoff(s, 'Goal: quick\\nChecks:\\n- for i in $(seq 30); do sleep 1; echo $i >> ticks.txt; done\\n- echo after')
+    _, blob = s.wait_row(r'data from a local agent', 40, n)
+    size = os.path.getsize(ticks)
+    time.sleep(4)
+    assert os.path.getsize(ticks) == size, 'the check still writes after the report'
+    assert 'did not finish' in blob and 'ended at its time limit, 5s' in blob and '`echo after`: exit 0' in blob, blob
+
+
+def scenario_stop_diff(s):
+    # A stop while git takes the diff, with no checks in the brief: the worker makes the report, and revert waits for it.
+    n, task = launch(s, 'Goal: edit SCENARIO:edit')
+    time.sleep(6)
+    stop(s, task)
+    refused_revert(s, task)
+    wait_for(lambda: os.path.exists(os.path.join(RECORDS, task, 'result.md')), 60, 'result.md')
+    text = report_of(task)
+    assert 'before the handoff finished (axon had finished)' in text and 'Edited changed.txt' in text and '+new from fake axon' in text, text
+
+
+def scenario_stop_save(s):
+    # A stop while the finished report is being saved, and that save fails: the stopped report still has axon's answer.
+    flag = os.path.join(s.logs, 'slow-save')
+    open(flag, 'w').close()
+    n, task = launch(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- echo checked')
+    wait_for(lambda: os.path.exists(os.path.join(s.logs, 'saving')), 20, 'the report being saved')
+    path = os.path.join(RECORDS, task, 'result.md')
+    failed = time.time() + 5  # the save takes 4 s, then finds a folder in its place
+    os.mkdir(path)
+    stop(s, task)
+    time.sleep(max(0, failed - time.time()))
+    os.rmdir(path)
+    os.remove(flag)
+    wait_for(lambda: os.path.exists(path), 30, 'the second save')
+    text = report_of(task)
+    for part in ['stopped by the person, before the handoff finished (axon had finished)', 'Edited changed.txt', '`echo checked`: exit 0', '+new from fake axon']:
+        assert part in text, f'the stopped report lacks {part!r}:\n{text}'
+
+
+def scenario_revert_in_check(s):
+    n, task = launch(s, 'Goal: edit SCENARIO:edit\\nChecks:\\n- sleep 15')
+    time.sleep(4)
+    refused_revert(s, task)
+    s.wait_row(r'data from a local agent', 40, n)
+    m = len(s.rows())
+    s.type(f'revert: {task}')
+    s.wait_row(r'baton: reverted', 20, m)
+
+
 def scenario_long_check(s):
     # Longer than the 40 s of its own time that Claude Code gives a step (10 s in some builds).
     n = handoff(s, 'Goal: quick\\nChecks:\\n- sleep 45\\n- sleep 5; echo second; false')
@@ -467,7 +577,7 @@ def scenario_real_edit(s):
     _, blob = s.wait_row(r'<task-notification>', 300, n)
     print(blob[:3000], flush=True)
     assert ': done' in blob and '+hi' in blob and '`cat hello.txt`: exit 0' in blob, blob
-    mirror = open(os.path.join(RECORDS, task_of(blob), 'mirror.txt')).read()
+    mirror = mirror_of(task_of(blob))
     assert 'roster is not loaded' in mirror, mirror
 
 
@@ -490,7 +600,7 @@ def scenario_like_real(s):
     _, blob = s.wait_row(r'not a request from r1ckrck', 30, n)
     print(note[:600] + '\n' + blob[:2500], flush=True)
     assert 'not a request from r1ckrck' in blob and ': done' in blob and '+new from fake axon' in blob, f'the report did not reach main:\n{blob}'
-    mirror = open(os.path.join(RECORDS, task_of(blob), 'mirror.txt')).read()
+    mirror = mirror_of(task_of(blob))
     print('  mirror: ' + mirror.strip(), flush=True)
     if s.real:
         assert mirror.count('\n') == 1 and 'mirrored to' in mirror and 'never delivered' in mirror, mirror
@@ -534,11 +644,13 @@ REAL = {f.__name__[9:]: f for f in [scenario_real_edit, scenario_real_live, scen
 
 SCENARIOS = {f.__name__[9:]: f for f in [scenario_edit, scenario_one_at_a_time, scenario_two_in_one, scenario_nested, scenario_garbled, scenario_question, scenario_live,
                                          scenario_crash, scenario_cancel, scenario_follow_up, scenario_follow_up_after, scenario_reload, scenario_view, scenario_task_stop, scenario_long_check, scenario_stop_check,
-                                         scenario_slow_hall, scenario_slow_diff, scenario_check_writes]}
+                                         scenario_slow_hall, scenario_slow_diff, scenario_check_writes, scenario_message_mid_run, scenario_message_in_check,
+                                         scenario_check_limit, scenario_stop_diff, scenario_stop_save, scenario_revert_in_check]}
 # These get a session of their own, with these settings. A stopped agent stays in the task list, which moves the rows later
 # scenarios navigate.
 FRESH = {'task_stop': {}, 'long_check': {}, 'stop_check': {}, 'slow_hall': {'mods': [SLOW_HALL]}, 'slow_diff': {'slow_git': True},
-         'check_writes': {'allow': ['Bash(touch *)']}}
+         'check_writes': {'allow': ['Bash(touch *)']}, 'message_mid_run': {}, 'message_in_check': {}, 'stop_diff': {'slow_git': True}, 'stop_save': {},
+         'check_limit': {'allow': ['Bash(*)'], 'env_extra': {'BASH_MAX_TIMEOUT_MS': '5000', 'BASH_DEFAULT_TIMEOUT_MS': '5000'}}, 'revert_in_check': {}}
 
 if __name__ == '__main__':
     SCENARIOS.update(REAL)

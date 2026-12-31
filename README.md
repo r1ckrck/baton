@@ -63,7 +63,7 @@ What happens:
 | You press `x` on the row | `stopped`, with the diff so far |
 | axon crashes, baton reloads, or axon refuses the prompt | `interrupted, not done` |
 | axon asks a question (a dialog) | `waiting on a question`. Claude Code answers by messaging the agent, and axon carries on. |
-| A line is typed in the agent's view, or Claude Code messages it after it finished | A follow-up prompt to the same axon session |
+| A line is typed in the agent's view, or Claude Code messages it, while it runs or after it finished | A follow-up prompt to the same axon session |
 | axon's guard asks to run a command that goes live | Declined: nobody is watching to approve it |
 
 Records, the full patch included, live in `~/.claude/baton/<task>/`.
