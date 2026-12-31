@@ -7,8 +7,6 @@ To Claude Code a handoff is an ordinary background subagent:
 - `x` on the row stops it;
 - a completion notice brings its result into the conversation.
 
-Behind the row, baton runs `axon --mode rpc` in the project and follows it.
-
 ## Install
 
 ```
@@ -20,7 +18,7 @@ Choose the **user** scope; then start a new session. Update with `claude plugin 
 
 Needs:
 - **Claude Code 2.1.353 or later.** The mod API is early access, and baton depends on how this version runs subagents.
-- **axon** with a model it can reach: any provider Pi supports. axon is the author's Pi: the command `axon` starts Pi with his own package (extensions, a guard, model settings) on a local model server. Neither is needed: with a Pi of your own, put its path in the axon setting.
+- **axon** with a model it can reach: any provider Pi supports. axon is the author's Pi, with his own extensions, guard and model settings. To use a Pi of your own, put its path in the axon setting and its model in the model setting.
 - **git**, for the diff and the revert. Outside a repository the handoff still runs, without either.
 - **roster** (optional, same marketplace): with it, each handoff's brief and result are also recorded in hall, roster's message hub, for viewing.
 
@@ -49,7 +47,7 @@ Checks:
 ```
 
 What happens:
-1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`, and deletes its snapshots older than 14 days. It starts axon with the brief, labelled as your request. axon's own words and its tool calls show in the agent's view as it works.
+1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`, and deletes its snapshots older than 14 days. It starts axon with the brief, labelled as your request. axon's words and one row per tool call (`baton - pi`) show in the agent's view as it works.
 2. When axon finishes, baton runs the `Checks:` commands as Claude Code's own Bash calls, under your permission rules. It diffs the tree against the snapshot and returns a report, labelled as data, not as a request from you:
    - axon's answer
    - the diff
@@ -68,17 +66,16 @@ What happens:
 | A line is typed in the agent's view, or Claude Code messages it after it finished | A follow-up prompt to the same axon session |
 | axon's guard asks to run a command that goes live | Declined: nobody is watching to approve it |
 
-Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch, the state and the hall mirror's outcome.
+Records, the full patch included, live in `~/.claude/baton/<task>/`.
 
 ## Limits
 - **Started from the main session only.** A handoff started from inside another subagent is refused, so no Claude agent sits between you and axon.
 - **One handoff at a time.** A second is refused while one runs. A handoff left waiting on a question is dropped when a new one starts.
 - **The diff and the revert cover the whole working tree.** Edits made in the project while a handoff runs show up as axon's. Files git ignores are in neither. Revert refuses when HEAD moved, which means something committed, and when the snapshot is older than 14 days and deleted.
 - **A typed line can't steer axon mid-run.** Claude Code holds it until the current run ends, then it becomes the next prompt.
-- **The view follows axon.** It shows the brief, axon's text as it writes it, one row per tool call (`baton - pi`), and then the report. The tokens the row counts are axon's words, not Claude usage.
+- **The tokens the row counts are axon's words**, not Claude usage. Claude Code's own small-model call that labels a background agent's progress is refused for baton's agents.
 - **axon runs in the session's project folder**, or the Agent call's `cwd`. Worktree isolation is not supported.
-- **Tested on macOS in the terminal.** Windows and the desktop app are not tested.
-- Claude Code's own small-model call that labels a background agent's progress is refused for baton's agents, so a handoff costs no Claude usage.
+- **Tested in the terminal**, mostly on macOS. On Windows, stopping a handoff is tested; baton refuses an axon path with a space there. The desktop app is not tested.
 
 ## Development
 
@@ -88,7 +85,7 @@ Records live in `~/.claude/baton/<task>/`: the brief, the result, the full patch
 | Unit tests | `claude plugin test .` and `node --test tests/snapshot.node.ts` |
 | End to end | `python tests/e2e/run.py`: a real Claude Code session, off-screen, against a fake Pi (`tests/fixtures/fake-pi.mjs`). Needs `pexpect` and `pyte`. A test-only mod plays the main model, so it makes no model call. |
 
-How it works: `docs/architecture.md`. Engine facts it relies on: `docs/constraints.md`.
+How it works: [`docs/architecture.md`](docs/architecture.md). Engine facts it relies on: [`docs/constraints.md`](docs/constraints.md).
 
 ## License
 

@@ -1,26 +1,39 @@
 # Constraints
 
-Claude Code 2.1.353 mod engine, as tested. Read before changing `hooks/register.ts`.
+Claude Code's mod engine (2.1.353), Pi's rpc mode and Windows, as tested. Read before you change `hooks/register.ts`.
 
-- **Some sessions require a hand-back.** A server-side switch, off when `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` is set, gives background agents a `SubagentHandback` tool (`{ message }`). With it on, final text is not delivered: the notice says the agent "ended without delivering a report", and the engine starts more turns with no new user row. baton calls the tool as the agent's own call (`$.agent.call`); it is refused where the agent has none. The report then arrives as the agent's message, and the notice only points at it. The tool is not in `$.tool.list()`, and `tool.offer` is never asked for an agent whose steps make no request, so the tool can't be hidden.
-- **`$.tool.list()` carries no input schema for a plugin's tools**, so roster's version comes from `~/.claude/plugins/installed_plugins.json`. That file shows what's installed, not what this session loaded: a session still running a roster older than 0.4.8 after an update on disk would deliver a mirror as a message.
-- **Real-configuration checks:** `E2E_LIKE_REAL=1` runs auto mode, roster on, the switch reachable, and the real main model. The stripped e2e can't see the hand-back requirement, and auto mode's checks need a real main model.
-- **Spawner:** `agent.spawn`'s `parentAgentId` is absent only when main's own loop spawns. The `description` a hook passes to `next` is what the row shows. The agent type's `model` takes a non-Claude id (Pi's model); nothing resolves it, since no request is made, and the view's header shows it.
-- **Chunk text counts as the agent's tokens** in the row and the notice. baton's heartbeat carries a single space; Pi's streamed words count.
-- **Start through the Agent tool only.** An agent started by the mod's own `$.agent.spawn` finishes, but main gets no completion notice. baton never spawns; the model does.
-- **A step answered without `next` makes no request.** The engine records it with `answeredWithoutRequest: true`. A single yielded step ran 15 min with no timeout while it yielded a chunk at least every 60 s; baton keeps a 30 s heartbeat.
-- **`$.clock.sleep` counts against the hook's budget; waits on `$` calls and yields don't.** Wait on Pi's output; schedule delays with `$.clock.after`.
-- **Lines typed into a running agent's view are queued.** They never pass `prompt.submit`. They arrive after the step ends, wrapped as "The user sent a new message while you were working: …", and start a new turn (`followUpText` unwraps them).
-- **A resume of a busy agent passes `agent.spawn`** with `e.resume.agentId`. The one-at-a-time check must let it through, or questions can't be answered.
-- **Display:** `$.session.append` system notices show only in the detailed view (ctrl+o). Thinking chunks show as the spinner, never as text. Text chunks draw as assistant replies as they stream; a `tool` chunk to a registered tool (baton's `pi`) draws as a row with its result. Each block needs its own `index` in a step (text 0, tool 1, heartbeat 2); a shared index makes the call unparsable. The engine writes a step to the transcript only when it ends, so a one-step run shows nothing until it finishes.
-- **A stop can land between two steps.** In auto mode the row tool's call waits on the classifier for seconds; TaskStop or x then refuses that call, and no `turn.step` follows and no step signal fires. The engine's `turn.complete` for the agent still comes: baton stops a handoff that is still running there.
-- **Ending Pi:** pi-kit owns stopping what Pi's shell started (PI_KIT_STOP_JOBS): at Pi's exit and at SIGTERM it stops every group it started, and lists those still running in `<session>/jobs/running.json`. Pi's shutdown (stop the run, leave cortex's line, remote's shutdown) needs up to pi-kit's `EXIT_GRACE_MS`, which baton's `PI_EXIT_GRACE_MS` mirrors; KILL sooner leaves a stopped turn as "dropped" in the line. On a stop the record says stopped at once, so for up to that grace an aborted Pi may still be ending beside a new handoff; a follow-up that reopens the same Pi session waits for it. A Pi killed before its cleanup leaves its groups listed, which baton ends. A `$` timer from a hook that has ended may never fire, so the report worker's `$` does this. The engine's `$.process.close` ends the token and the child's tree; session end uses it alone, so groups pi-kit put outside Pi's tree are left to pi-kit's own exit handler.
-- **Windows:** no HOME (use USERPROFILE); the default command is `~/bin/axon.cmd`, and Node can't start a .cmd without a shell, so baton runs it under `cmd.exe /d /s /c`, which can't take a Pi path with a space (the engine quotes each argument, and `/s` strips the wrong quotes): baton refuses such a path. A signal ends `cmd.exe` at once, after which `taskkill /T` can't reach Pi under it, so baton runs taskkill first; only TERM and KILL exist there, so `tasklist` says whether the pid is still Pi's. `$.process.signal` has no groups there (only `to: 'child'`); `taskkill /T` misses jobs started through Git Bash, which pi-kit's shell ends itself under `PI_KIT_STOP_JOBS=1` and lists in `<session>/jobs/running.json`.
-- **A message typed to a running agent** is folded into its next step; no turn of its own follows. baton reads the agent's user rows at the end of a run and sends the new one to Pi.
-- **The older-prompts block** in some views is the engine's: it copies the coordinator's typed prompts into every agent's transcript as meta attachments (`queued_command`, `isMeta`), baton's and a plain general-purpose agent's alike. It did not show in the e2e views of either; baton can't change it.
-- **A stopped step's `$` rejects every call**, a timer started from it included. The report of a stopped handoff is built by a worker that `session.start` starts with its own `$`. `$` can't be stored in a variable, only passed to a function declared at the top of the file.
-- **Two Agent calls in one message** both reach `agent.spawn` before either agent's first step. The one-at-a-time slot is taken before `next`.
-- **A reload kills held children** (`$.process.open`). The old copy's read rejects without the step's signal aborting; that tells a reload from a cancel.
-- **Engine model requests pass `http.fetch`** with origin `engine`. A background agent gets a Haiku progress-label request ("progress label for a background agent", `<task>` holding its latest user text), mostly on follow-up turns. Session-title requests belong to main, not baton.
-- **Pi rpc:** split stdout on LF only (JSON strings may hold U+2028). The guard's live-command ask arrives as a `confirm` titled "Goes live", because rpc mode has `ctx.hasUI` true. Don't pass `--thinking`: pi-kit's mode router sets the level per prompt.
-- **Cortex is shared with pi-kit's scored suites.** Run real-Pi checks only after pi-kit sends "gap open", keep them short, and send "done".
+## The agent and its steps
+- **A step answered without `next` makes no request**, and has no timeout while it yields a chunk at least every 60 s (seen for 15 min). baton yields every 30 s.
+- **Start through the Agent tool only.** Main gets no completion notice for an agent the mod starts with `$.agent.spawn`.
+- **`agent.spawn`:** `parentAgentId` is absent only when main spawns. The `description` passed to `next` is what the row shows. Two Agent calls in one message both arrive before either agent's first step. A resume of a busy agent passes here too, with `e.resume.agentId`; let it through, or questions can't be answered.
+- **The agent type's `model` takes a non-Claude id**, since no request is made; the view's header shows it.
+- **Some sessions require a hand-back.** A server-side switch gives background agents a `SubagentHandback` tool (`{ message }`); final text is then not delivered, and the engine starts more turns with no new user row. baton calls it as the agent's own call (`$.agent.call`), which is refused where the agent has none. The tool can't be listed or hidden. `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` turns the switch off, so the plain e2e never sees it; `E2E_LIKE_REAL=1` does.
+- **A stop can land between two steps**: x while the row tool's call waits on auto mode's classifier. No step signal fires and no `turn.step` follows, but `turn.complete` still comes.
+- **A message typed to a running agent** never passes `prompt.submit`. The engine folds it into the next step, wrapped as "The user sent a new message while you were working: …", or starts a new turn with it if no step follows. baton reads the agent's user rows at the end of a run to find it.
+- **The engine asks Haiku for a progress label** for a background agent, through `http.fetch` with origin `engine`. Session-title requests come the same way and belong to main.
+
+## `$`
+- **A stopped step's `$` rejects every call**, a timer started from it included, and a timer of a hook that ended may never fire. Work that outlives a step goes to the worker started at `session.start`.
+- **`$` can't be stored in a variable**, only passed to a function declared at the top of the file.
+- **`$.clock.sleep` counts against the hook's time limit; waits on other `$` calls and yields don't.** Wait on Pi's output, and schedule delays with `$.clock.after`.
+- **A reload kills held children** (`$.process.open`). The old copy's read rejects without the step's signal aborting, which tells a reload from a cancel.
+- **`$.tool.list()` has no input schema for a plugin's tools**, so roster's version comes from `installed_plugins.json`. That is what's installed, not what the session loaded: one still running a roster before 0.4.8 would deliver a mirror as a message.
+
+## Display
+- `$.session.append` notices show only in the detailed view (ctrl+o). Thinking chunks show as the spinner. Text chunks draw as replies, and count as the agent's tokens in the row.
+- A `tool` chunk to a registered tool draws as a row with its result. The transcript gets a step only when it ends.
+- Each block in a step needs its own `index` (text 0, tool 1, heartbeat 2); a shared one makes the call unparsable.
+- The block of older prompts in some views is the engine's: it copies the coordinator's typed prompts into every agent's transcript. baton can't change it.
+
+## Pi
+- **rpc:** split stdout on LF only, because JSON strings may hold U+2028. The guard's live-command question arrives as a `confirm` titled "Goes live".
+- Don't pass `--thinking`: pi-kit sets the level per prompt.
+- **Ending Pi:** pi-kit stops what Pi's shell started, at Pi's exit and at SIGTERM. Pi needs up to pi-kit's `EXIT_GRACE_MS` for this, which `PI_EXIT_GRACE_MS` mirrors; a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to a Pi killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted Pi may still be ending beside a new handoff; a follow-up on the same session waits for it.
+- At session end only `$.process.close` runs. It ends Pi's tree; jobs outside that tree are pi-kit's exit handler's.
+- **Real Pi shares cortex with pi-kit's scored suites.** Run real-Pi checks only after pi-kit sends "gap open", keep them short, and send "done".
+
+## Windows
+- There is no HOME; use USERPROFILE.
+- Node can't start a `.cmd` without a shell, so baton runs `axon.cmd` under `cmd.exe /d /s /c`. `/s` strips the wrong quotes around a path with a space, so baton refuses such a path.
+- A signal ends `cmd.exe` at once, after which `taskkill /T` can't reach Pi under it, so taskkill runs first. `tasklist` says whether the pid is still Pi's.
+- `$.process.signal` has no groups, and `taskkill /T` misses jobs started through Git Bash. pi-kit's shell ends those itself, or lists them in `running.json`.
