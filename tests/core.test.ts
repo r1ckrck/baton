@@ -147,9 +147,9 @@ describe('hall mirror', () => {
   test('finds the handoff card\'s full address in roster\'s list, and nothing that only starts like it', () => {
     const name = axonName('a1b2c3d4e5f6')
     expect(name).toBe('baton-a1b2c3d4')
-    const list = 'r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4ff · axon · busy\nr1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4 · pi · busy\nr1ckrck/r1ckrck-mbp/proj/main (you) · claude-code'
-    expect(addressIn(list, name)).toBe('r1ckrck/r1ckrck-mbp/proj/baton-a1b2c3d4')
-    expect(addressIn('r1ckrck/r1ckrck-mbp/proj/other · pi', name)).toBe(null)
+    const list = 'sam/sam-laptop/proj/baton-a1b2c3d4ff · axon · busy\nsam/sam-laptop/proj/baton-a1b2c3d4 · pi · busy\nsam/sam-laptop/proj/main (you) · claude-code'
+    expect(addressIn(list, name)).toBe('sam/sam-laptop/proj/baton-a1b2c3d4')
+    expect(addressIn('sam/sam-laptop/proj/other · pi', name)).toBe(null)
   })
   test('reads the message id roster names', () => {
     expect(messageIdOf('hall: recorded in the thread for x; shown there, never delivered. Message id m-42.')).toBe('m-42')
