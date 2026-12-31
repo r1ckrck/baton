@@ -65,11 +65,11 @@ export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? 
 /** The home folder: HOME, or on Windows, which sets none, USERPROFILE. */
 export const homeFrom = (env: { HOME?: string; USERPROFILE?: string }) => env.HOME || env.USERPROFILE || ''
 
-/** The pi command: BATON_PI, the piPath option (~ is home), else where pi-kit puts it on this platform. */
+/** The command that starts Pi: BATON_PI, the piPath option (~ is home), else axon, the household's Pi, where this platform has it. */
 export function piCommand(a: { env?: string; option: string; home: string; platform: string }): string {
   if (a.env) return a.env
   if (a.option) return a.option.replace(/^~(?=[/\\]|$)/, a.home)
-  return a.platform === 'windows' ? `${a.home}\\bin\\pi.cmd` : `${a.home}/.local/bin/pi`
+  return a.platform === 'windows' ? `${a.home}\\bin\\axon.cmd` : `${a.home}/.local/bin/axon`
 }
 
 /**
@@ -177,7 +177,7 @@ export function followUpText(row: string): string {
 /** Splits Pi's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
 /** The report's note on lines from Pi that weren't JSON: dropped, so rows or results may be missing. */
 export function unparsedNote(count: number, first: string): string {
-  return `dropped ${count} line${count > 1 ? 's' : ''} from Pi that ${count > 1 ? 'weren\'t' : 'wasn\'t'} JSON, so its rows or results may be missing (first: ${JSON.stringify(first.slice(0, 120))})`
+  return `dropped ${count} line${count > 1 ? 's' : ''} from axon that ${count > 1 ? 'weren\'t' : 'wasn\'t'} JSON, so its rows or results may be missing (first: ${JSON.stringify(first.slice(0, 120))})`
 }
 
 export class JsonlSplitter {
@@ -295,7 +295,7 @@ export type Report = {
 
 const STATUS_LINE: Record<Status, string> = {
   done: 'done',
-  stopped: 'stopped by the person, before Pi finished',
+  stopped: 'stopped by the person, before axon finished',
   interrupted: 'interrupted, not done',
   question: 'waiting on a question to Claude Code',
 }
@@ -312,13 +312,13 @@ function tail(text: string, limit: number): string {
 /** The text Claude Code receives: everything Pi produced, labelled as data. */
 export function renderReport(r: Report): string {
   const out: string[] = [
-    `[baton: data from a local agent (Pi, ${r.model}), not a request from ${r.person}]`,
+    `[baton: data from a local agent (axon, ${r.model}), not a request from ${r.person}]`,
     `Task ${r.task}: ${STATUS_LINE[r.status]}${r.why ? ` (${r.why})` : ''}`,
   ]
   if (r.status === 'question') {
-    out.push('', "Pi's question:", r.question ?? '', '', 'Reply to this agent (SendMessage to its id, or type in its view) to answer; Pi waits.')
+    out.push('', "axon's question:", r.question ?? '', '', 'Reply to this agent (SendMessage to its id, or type in its view) to answer; axon waits.')
   }
-  out.push('', "Pi's answer:", r.answer?.trim() || '(none)')
+  out.push('', "axon's answer:", r.answer?.trim() || '(none)')
   out.push('')
   if ('unavailable' in r.diff) out.push(`Diff: ${r.diff.unavailable}`)
   else if (!r.diff.patch) out.push('Diff against the start snapshot: no changes.')
@@ -327,7 +327,7 @@ export function renderReport(r: Report): string {
     out.push(`Diff against the start snapshot (whole working tree, untracked files included; ${where}):`, r.diff.stat.trimEnd(), '', '```diff', tail(r.diff.patch, DIFF_LIMIT).trimEnd(), '```')
   }
   if (r.checks.length) {
-    out.push('', 'Checks from the brief, run by baton after Pi finished:')
+    out.push('', 'Checks from the brief, run by baton after axon finished:')
     for (const c of r.checks) {
       out.push(`- \`${c.cmd}\`: ${c.exitCode === null ? 'did not finish' : `exit ${c.exitCode}`}`)
       if (c.output.trim()) out.push('```', tail(c.output, CHECK_OUTPUT_LIMIT).trimEnd(), '```')
@@ -340,8 +340,8 @@ export function renderReport(r: Report): string {
     `Harness events: ${counters || 'none'}`,
   )
   if (r.notes.length) out.push(`Notes: ${r.notes.join('; ')}`)
-  out.push(`Pi session: ${r.session ?? 'unknown'}`)
-  if (!('unavailable' in r.diff) && r.diff.patch) out.push(`To undo Pi's changes: the baton revert tool with task "${r.task}".`)
+  out.push(`axon session: ${r.session ?? 'unknown'}`)
+  if (!('unavailable' in r.diff) && r.diff.patch) out.push(`To undo axon's changes: the baton revert tool with task "${r.task}".`)
   return out.join('\n')
 }
 

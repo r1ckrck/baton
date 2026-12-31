@@ -238,7 +238,7 @@ async function finishWork($: any, h: Live, out: Outcome, answer: string | null, 
 
 /** A row in the agent's transcript that the person sees with ctrl+o; no model reads it. */
 async function notice($: any, agentId: string, text: string): Promise<void> {
-  await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `pi: ${text}` }] }, agentId })
+  await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `axon: ${text}` }] }, agentId })
 }
 
 async function send($: any, h: Live, rec: Rec): Promise<void> {
@@ -256,7 +256,7 @@ async function openPi($: any, h: Live): Promise<void> {
   const args = ['--mode', 'rpc', '--model', piModel, '--name', piName(h.task)]
   if (h.session) args.push('--session', h.session)
   const argv = piArgv(piPath, args, platform)
-  if (!argv) throw new Error(`the Pi path "${piPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
+  if (!argv) throw new Error(`the axon path "${piPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
   // The previous Pi of this session is still ending: it would end the new one's jobs, listed in the same file.
   if (h.session) await piEnding.get(h.session)?.catch(() => {})
   // A list left by an earlier run of this session would name groups that may since belong to something else.
@@ -306,12 +306,12 @@ async function take($: any, h: Live, rec: Rec): Promise<string | null> {
   if (act.kind === 'decline-live') { await send($, h, act.response); h.notes.push(act.note); return act.note }
   if (act.kind === 'question') {
     // Pi answers a dialog with a timeout on its own, so it can't wait for Claude Code.
-    if (rec.timeout) { h.notes.push(`Pi asked "${act.text.split('\n')[0]}" with a ${rec.timeout} ms timeout; it went on without an answer`); return 'asked a timed question' }
+    if (rec.timeout) { h.notes.push(`axon asked "${act.text.split('\n')[0]}" with a ${rec.timeout} ms timeout; it went on without an answer`); return 'asked a timed question' }
     h.question = { req: rec, text: act.text }
     return 'asked Claude Code a question'
   }
   if (act.kind === 'note') return act.note
-  if (!FIRE_AND_FORGET.has(rec.method)) h.notes.push(`ignored a "${rec.method}" request from Pi`)
+  if (!FIRE_AND_FORGET.has(rec.method)) h.notes.push(`ignored a "${rec.method}" request from axon`)
   return null
 }
 
@@ -360,7 +360,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
         await notice($, h.agentId, note)
         continue
       }
-      if (!h.token) return { status: 'interrupted', why: 'Pi is gone' }
+      if (!h.token) return { status: 'interrupted', why: 'axon is gone' }
       if (!h.pendingRead) {
         h.pendingRead = $.process.read({ token: h.token })
         h.pendingRead!.catch(() => {}) // read again below; this only marks a rejection that waits between follows as seen
@@ -371,7 +371,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
       } catch (err) {
         h.pendingRead = null
         if (stopped) return { status: 'stopped' }
-        return { status: 'interrupted', why: `baton lost Pi: ${String(err).slice(0, 120)} (baton reloaded, or the session is closing)` }
+        return { status: 'interrupted', why: `baton lost axon: ${String(err).slice(0, 120)} (baton reloaded, or the session is closing)` }
       }
       // A chunk now and then keeps the step's stream alive while Pi is silent. It carries no text: thinking is not
       // drawn, and the engine counts its text as the agent's tokens.
@@ -380,7 +380,7 @@ async function* follow($: any, h: Live, signal: AbortSignal, until: () => boolea
       if ('exit' in piece) {
         h.token = null
         if (stopped) return { status: 'stopped' }
-        return { status: 'interrupted', why: `Pi exited with code ${piece.exit?.code ?? 'none'} before it finished` }
+        return { status: 'interrupted', why: `axon exited with code ${piece.exit?.code ?? 'none'} before it finished` }
       }
       if (piece.stream !== 'stdout') continue
       h.queue.push(...(h.split.feed(piece.text) as Rec[]))
@@ -558,9 +558,9 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
     h.session = h.responses.get(stateId)?.data?.sessionFile ?? h.session
     await save($, h)
     const accepted = h.responses.get(promptId) ?? {}
-    if (!accepted.success) return finish($, h, { status: 'interrupted', why: `Pi refused the prompt: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
+    if (!accepted.success) return finish($, h, { status: 'interrupted', why: `axon refused the prompt: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
     if (accepted.data?.disposition === 'handled') {
-      h.notes.push('Pi handled the prompt as a command; no run started')
+      h.notes.push('axon handled the prompt as a command; no run started')
       return finish($, h, { status: 'done' })
     }
   }
@@ -575,7 +575,7 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
   h.following = false
   if (out) return finish($, h, out)
   // `follow` set it; TypeScript still narrows it to the null set at the top of this turn.
-  if ((h.settled as Live['settled'])?.aborted) return finish($, h, { status: 'interrupted', why: 'Pi aborted the run' })
+  if ((h.settled as Live['settled'])?.aborted) return finish($, h, { status: 'interrupted', why: 'axon aborted the run' })
   // A message typed to the agent while it ran is folded into its next step by the engine, so no turn of its own follows:
   // it goes to Pi now as a follow-up, and this report waits for that run.
   const users = await typedRows($, h.agentId)
@@ -589,9 +589,9 @@ async function* drive($: any, h: Live, signal: AbortSignal): AsyncGenerator<any,
     const sent = (yield* follow($, h, signal, () => h.responses.has(id))) as Outcome | null
     if (sent) return finish($, h, sent)
     const accepted = h.responses.get(id) ?? {}
-    if (!accepted.success) return finish($, h, { status: 'interrupted', why: `Pi refused the follow-up: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
+    if (!accepted.success) return finish($, h, { status: 'interrupted', why: `axon refused the follow-up: ${String(accepted.error ?? 'no reason given').slice(0, 200)}` })
     if (accepted.data?.disposition !== 'handled') return yield* drive($, h, signal)
-    h.notes.push('Pi handled the follow-up as a command; no run started')
+    h.notes.push('axon handled the follow-up as a command; no run started')
   }
   const answerId = await rpc($, h, { type: 'get_last_assistant_text' })
   const statsId = await rpc($, h, { type: 'get_session_stats' })
@@ -617,9 +617,9 @@ function fallbackReport(task: string, why: string): string {
 }
 
 const AGENT_DESCRIPTION = [
-  "Call it directly from the main session: it is itself the subagent, a local Pi agent on this machine's local model, at no Claude usage. Never start it from inside another agent.",
-  'Prompt: a handoff brief (Goal; Key files; Decisions so far; What to return; a "Checks:" list of shell commands, one per line, run as your Bash calls after Pi finishes).',
-  "Result, as data: Pi's answer, the diff since a start snapshot, the checks' output, a task id for revert. Pi doesn't commit or go live.",
+  "Call it directly from the main session: it is itself the subagent, axon, a local Pi agent on this machine's local model, at no Claude usage. Never start it from inside another agent.",
+  'Prompt: a handoff brief (Goal; Key files; Decisions so far; What to return; a "Checks:" list of shell commands, one per line, run as your Bash calls after axon finishes).',
+  "Result, as data: axon's answer, the diff since a start snapshot, the checks' output, a task id for revert. axon doesn't commit or go live.",
   "Don't edit the project while it runs: the diff covers the whole working tree. One at a time, in the background.",
 ].join(' ')
 
@@ -644,12 +644,12 @@ export const register: Register = (on, options) => {
     })
     await $.tool.register({
       name: 'pi',
-      description: 'One thing Pi did in a baton handoff, shown as a row of the local agent. Only baton calls it; it does nothing.',
-      inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What Pi did.' } }, required: ['text'] },
+      description: 'One thing axon did in a baton handoff, shown as a row of the local agent. Only baton calls it; it does nothing.',
+      inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What axon did.' } }, required: ['text'] },
     })
     await $.tool.register({
       name: 'revert',
-      description: 'Puts the working tree back as it was when a baton handoff started: files Pi changed or deleted are restored, files it added are removed. Refuses while it runs, or if HEAD moved during the handoff.',
+      description: 'Puts the working tree back as it was when a baton handoff started: files axon changed or deleted are restored, files it added are removed. Refuses while it runs, or if HEAD moved during the handoff.',
       inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id from the baton result.' } }, required: ['task'] },
     })
     return out
@@ -666,7 +666,7 @@ export const register: Register = (on, options) => {
       const agent = agents.find((a) => a.id === h.agentId)
       if (agent && ['pending', 'running', 'waiting'].includes(agent.status)) continue
       stopHandoff(h, 'its agent ended without a report from baton')
-      await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `baton: "${h.description}" had ended unseen; Pi is stopped and its record marked stopped (diff and revert: task ${h.task}).` }] } }).catch(() => {})
+      await $.session.append({ message: { type: 'system', content: [{ type: 'text', text: `baton: "${h.description}" had ended unseen; axon is stopped and its record marked stopped (diff and revert: task ${h.task}).` }] } }).catch(() => {})
     }
     const running = [...handoffs.values()].find((h) => h.status === 'running')
     const refusal = spawnRefusal({ parentAgentId: e.parentAgentId, resumeOf: target, slot: slot ? slot.agentId : undefined, running })
@@ -695,7 +695,7 @@ export const register: Register = (on, options) => {
     let text: string
     try {
       const live = handoffs.get(e.agentId)
-      if (!live && e.index > 0) throw new Error('baton reloaded while the run was in progress, so Pi is gone')
+      if (!live && e.index > 0) throw new Error('baton reloaded while the run was in progress, so axon is gone')
       // A step after one that ended at a Pi tool call carries on with the same run; index 0 starts a new one.
       const step = live?.following && e.index > 0
         ? yield* drive($, live, next.signal)
@@ -727,7 +727,7 @@ export const register: Register = (on, options) => {
     if (!saved.snap) return { result: `baton: handoff "${task}" has no snapshot (${saved.snapError ?? 'none taken'}).` }
     // Only this load knows what runs; a saved "running" after a crash or restart is no live Pi.
     const live = handoffs.get(saved.agentId)
-    if (live?.token) return { result: `baton: handoff "${task}" still has Pi ${live.status === 'question' ? 'waiting on a question' : 'running'}; stop it first.` }
+    if (live?.token) return { result: `baton: handoff "${task}" still has axon ${live.status === 'question' ? 'waiting on a question' : 'running'}; stop it first.` }
     try {
       if (await snapshot.isDropped(gitIo($, saved.cwd), saved.snap)) return { result: `baton: "${task}" can't be reverted: its ${SNAPSHOT_GONE}.` }
       const r = await snapshot.revert(gitIo($, saved.cwd), saved.snap)
@@ -754,7 +754,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const r = await next(e)
     const h = e.agentId ? handoffs.get(e.agentId) : undefined
-    if (h?.status === 'running') stopHandoff(h, e.isAborted ? undefined : 'its run ended before Pi finished')
+    if (h?.status === 'running') stopHandoff(h, e.isAborted ? undefined : 'its run ended before axon finished')
     return r
   })
 

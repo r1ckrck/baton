@@ -222,7 +222,7 @@ def scenario_nested(s):
 def scenario_garbled(s):
     n = handoff(s, 'Goal: garbled SCENARIO:garbled')
     _, blob = s.wait_row(r'Finished after two broken lines', 40, n)
-    assert 'dropped 2 lines from Pi that weren\'t JSON' in blob and 'not json at all' in blob, f'no note on the broken lines:\n{blob}'
+    assert 'dropped 2 lines from axon that weren\'t JSON' in blob and 'not json at all' in blob, f'no note on the broken lines:\n{blob}'
     state = json.load(open(os.path.join(RECORDS, task_of(blob), 'state.json')))
     assert state['unparsed']['count'] == 2, state.get('unparsed')
 
@@ -246,7 +246,7 @@ def scenario_live(s):
 def scenario_crash(s):
     n = handoff(s, 'Goal: crash SCENARIO:crash')
     _, blob = s.wait_row(r'<task-notification>', 40, n)
-    assert 'interrupted, not done (Pi exited with code 3' in blob, blob
+    assert 'interrupted, not done (axon exited with code 3' in blob, blob
 
 
 def scenario_cancel(s):
@@ -258,7 +258,7 @@ def scenario_cancel(s):
     s.key('x', 2)
     try:
         _, blob = s.wait_row(r'<status>killed</status>', 40, n)
-        assert 'stopped by the person, before Pi finished' in blob and '+started' in blob, f'no stopped report with its diff:\n{blob}'
+        assert 'stopped by the person, before axon finished' in blob and '+started' in blob, f'no stopped report with its diff:\n{blob}'
         time.sleep(6)
         log = s.fake_log()
         assert 'aborted' in log or 'stdin closed' in log or 'signal' in log, log

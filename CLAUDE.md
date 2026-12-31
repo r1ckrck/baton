@@ -1,6 +1,6 @@
 # baton
 
-baton is a Claude Code plugin that lets Claude Code hand tasks to local agents (Pi, on the same machine, using cortex's models) and read their results. A handoff is a native subagent (`baton:pi`) whose steps baton answers by running Pi; brief and result pass locally, and hall mirrors them. It is built like roster (`~/Documents/Projects/roster`) and installed on the devices that run Claude Code. The design lives in the AI-server project: `docs/coordination.md`.
+baton is a Claude Code plugin that lets Claude Code hand tasks to local agents (axon, the household's Pi, on the same machine, using cortex's models) and read their results. A handoff is a native subagent (`baton:pi`) whose steps baton answers by running Pi; brief and result pass locally, and hall mirrors them. It is built like roster (`~/Documents/Projects/roster`) and installed on the devices that run Claude Code. The design lives in the AI-server project: `docs/coordination.md`.
 
 ## Folders
 
@@ -8,7 +8,7 @@ baton is a Claude Code plugin that lets Claude Code hand tasks to local agents (
 |---|---|
 | `hooks/` | `core.ts`: pure logic. `snapshot.ts`: git snapshot, diff and revert (pure, I/O passed in). `register.ts`: the hooks and all I/O. `hooks.json`: the module list. |
 | `tests/` | `core.test.ts` (`claude plugin test`), `snapshot.node.ts` (node, real git), `fixtures/fake-pi.mjs` (Pi's rpc, scripted by `SCENARIO:<name>` in the brief), and `e2e/` (`run.py` drives a real Claude Code session off-screen; `main-mod/` plays main's model so it makes no model call) |
-| `.claude-plugin/` | `plugin.json`: name, version, license, settings (`userConfig`: Pi path, model, person) |
+| `.claude-plugin/` | `plugin.json`: name, version, license, settings (`userConfig`: `piPath` for the command that starts Pi, `model`, `person`) |
 
 ## Docs
 

@@ -1,20 +1,20 @@
 {
   "name": "baton",
-  "version": "0.2.10",
-  "description": "Claude Code hands a task to a local Pi agent as a native subagent, and gets back its answer, diff and checks as data.",
+  "version": "0.2.11",
+  "description": "Claude Code hands a task to axon, a local Pi agent, as a native subagent, and gets back its answer, diff and checks as data.",
   "author": { "name": "r1ckrck" },
   "license": "GPL-3.0-only",
   "userConfig": {
     "piPath": {
       "type": "string",
-      "title": "Pi",
-      "description": "The pi command baton runs in rpc mode. ~ is your home folder. Empty: ~/.local/bin/pi, or ~/bin/pi.cmd on Windows.",
+      "title": "axon",
+      "description": "The axon command baton runs in rpc mode, or another Pi. ~ is your home folder. Empty: ~/.local/bin/axon, or ~/bin/axon.cmd on Windows.",
       "default": ""
     },
     "model": {
       "type": "string",
       "title": "Model",
-      "description": "The model Pi runs a handoff on, as Pi names it (provider/model).",
+      "description": "The model axon runs a handoff on, as axon names it (provider/model).",
       "default": "cortex/local/main"
     },
     "person": {
