@@ -65,10 +65,17 @@ export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? 
 /** The home folder: HOME, or on Windows, which sets none, USERPROFILE. */
 export const homeFrom = (env: { HOME?: string; USERPROFILE?: string }) => env.HOME || env.USERPROFILE || ''
 
-/** The command that starts axon: BATON_PI, the piPath option (~ is home), else `axon` where this platform has it. */
-export function axonCommand(a: { env?: string; option: string; home: string; platform: string }): string {
-  if (a.env) return a.env
-  if (a.option) return a.option.replace(/^~(?=[/\\]|$)/, a.home)
+/**
+ * The command that starts axon: the environment, the option (~ is home), else `axon` where this platform has it.
+ * BATON_PI and piPath are the older names of BATON_AXON and axonPath, and count when the new one is empty.
+ */
+export function axonCommand(a: {
+  env: { BATON_AXON?: string; BATON_PI?: string }; options: { axonPath: string; piPath: string }; home: string; platform: string
+}): string {
+  const env = a.env.BATON_AXON || a.env.BATON_PI
+  if (env) return env
+  const option = a.options.axonPath || a.options.piPath
+  if (option) return option.replace(/^~(?=[/\\]|$)/, a.home)
   return a.platform === 'windows' ? `${a.home}\\bin\\axon.cmd` : `${a.home}/.local/bin/axon`
 }
 

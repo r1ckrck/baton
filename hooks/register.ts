@@ -75,7 +75,7 @@ const SNAPSHOT_GONE = `snapshot is older than ${snapshot.KEEP_DAYS} days and gon
 const HANDBACK_TOOL = 'SubagentHandback'
 const ROW_TOOL = 'mcp__baton__pi' as const
 let home = ''
-/** From the plugin's options (plugin.json userConfig); BATON_PI overrides the path, as the tests do with a fake axon. */
+/** From the plugin's options (plugin.json userConfig); BATON_AXON overrides the path, as the tests do with a fake axon. */
 let axonPath = ''
 let axonModel = ''
 let platform = ''
@@ -256,7 +256,7 @@ async function openAxon($: any, h: Live): Promise<void> {
   const args = ['--mode', 'rpc', '--model', axonModel, '--name', axonName(h.task)]
   if (h.session) args.push('--session', h.session)
   const argv = axonArgv(axonPath, args, platform)
-  if (!argv) throw new Error(`the axon path "${axonPath}" has a space, which cmd.exe can't start; set baton's piPath to a path without spaces`)
+  if (!argv) throw new Error(`the axon path "${axonPath}" has a space, which cmd.exe can't start; set baton's axon setting to a path without spaces`)
   // The previous axon of this session is still ending: it would end the new one's jobs, listed in the same file.
   if (h.session) await axonEnding.get(h.session)?.catch(() => {})
   // A list left by an earlier run of this session would name groups that may since belong to something else.
@@ -635,7 +635,10 @@ export const register: Register = (on, options) => {
       const machine = 'C:\\Program Files\\Git\\bin\\bash.exe'
       gitBash = (await $.fs.exists(machine).catch(() => false)) || !local ? machine : `${local}\\Programs\\Git\\bin\\bash.exe`
     }
-    axonPath = axonCommand({ env: (await $.env.get('BATON_PI')) ?? undefined, option: opt('piPath'), home, platform })
+    axonPath = axonCommand({
+      env: { BATON_AXON: (await $.env.get('BATON_AXON')) ?? undefined, BATON_PI: (await $.env.get('BATON_PI')) ?? undefined },
+      options: { axonPath: opt('axonPath'), piPath: opt('piPath') }, home, platform,
+    })
     axonModel = opt('model') || 'cortex/local/main'
     person = opt('person') || 'r1ckrck'
     await $.agent.register({

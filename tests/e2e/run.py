@@ -31,7 +31,7 @@ class Session:
         env = {**os.environ, 'FAKE_AXON_LOG': os.path.join(self.logs, 'fake-axon.log'),
                'E2E_LOG': self.logs, 'GIT_TRACE': os.path.join(self.logs, 'git.log'), 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1'}
         if not self.real:
-            env['BATON_PI'] = FAKE_AXON
+            env['BATON_AXON'] = FAKE_AXON
         # The installed baton stays off, so only this folder's copy runs.
         settings = '{"enabledPlugins":{"baton@r1ckrck-claude-mods":false}}' if self.like_real else \
             '{"enabledPlugins":{"roster@r1ckrck-claude-mods":false,"baton@r1ckrck-claude-mods":false}}'

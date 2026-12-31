@@ -184,13 +184,21 @@ describe('finding axon', () => {
     expect(homeFrom({ USERPROFILE: 'C:\\Users\\r' })).toBe('C:\\Users\\r')
     expect(homeFrom({})).toBe('')
   })
-  test('the command is BATON_PI, the option with ~ expanded, else the platform default', () => {
-    expect(axonCommand({ env: '/x/fake', option: '~/p', home: '/h', platform: 'macos' })).toBe('/x/fake')
-    expect(axonCommand({ option: '~/p', home: '/h', platform: 'macos' })).toBe('/h/p')
-    expect(axonCommand({ option: '~\\bin\\pi.cmd', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\pi.cmd')
-    expect(axonCommand({ option: '', home: '/h', platform: 'macos' })).toBe('/h/.local/bin/axon')
-    expect(axonCommand({ option: '', home: '/h', platform: 'linux' })).toBe('/h/.local/bin/axon')
-    expect(axonCommand({ option: '', home: 'C:\\Users\\r', platform: 'windows' })).toBe('C:\\Users\\r\\bin\\axon.cmd')
+  const command = (env: object, options: object, platform = 'macos', home = '/h') =>
+    axonCommand({ env, options: { axonPath: '', piPath: '', ...options }, home, platform })
+  test('the command is the environment\'s, the option with ~ expanded, else the platform default', () => {
+    expect(command({ BATON_AXON: '/x/fake' }, { axonPath: '~/p' })).toBe('/x/fake')
+    expect(command({}, { axonPath: '~/p' })).toBe('/h/p')
+    expect(command({}, { axonPath: '~\\bin\\pi.cmd' }, 'windows', 'C:\\Users\\r')).toBe('C:\\Users\\r\\bin\\pi.cmd')
+    expect(command({}, {})).toBe('/h/.local/bin/axon')
+    expect(command({}, {}, 'linux')).toBe('/h/.local/bin/axon')
+    expect(command({}, {}, 'windows', 'C:\\Users\\r')).toBe('C:\\Users\\r\\bin\\axon.cmd')
+  })
+  test('the old names BATON_PI and piPath still work; the new one of each wins', () => {
+    expect(command({ BATON_PI: '/x/old' }, { axonPath: '~/p' })).toBe('/x/old')
+    expect(command({ BATON_PI: '/x/old', BATON_AXON: '/x/new' }, {})).toBe('/x/new')
+    expect(command({}, { piPath: '~/old' })).toBe('/h/old')
+    expect(command({}, { piPath: '~/old', axonPath: '~/new' })).toBe('/h/new')
   })
   test('a .cmd starts under cmd.exe on Windows; anything else as it is', () => {
     expect(axonArgv('C:/u/bin/axon.cmd', ['--mode', 'rpc'], 'windows')).toEqual(['cmd.exe', '/d', '/s', '/c', 'C:/u/bin/axon.cmd', '--mode', 'rpc'])

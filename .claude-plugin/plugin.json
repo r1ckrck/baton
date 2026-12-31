@@ -5,10 +5,16 @@
   "author": { "name": "r1ckrck" },
   "license": "GPL-3.0-only",
   "userConfig": {
-    "piPath": {
+    "axonPath": {
       "type": "string",
       "title": "axon",
-      "description": "The axon command baton runs in rpc mode, or another Pi. ~ is your home folder. Empty: ~/.local/bin/axon, or ~/bin/axon.cmd on Windows.",
+      "description": "The axon command baton runs in rpc mode, or the path of plain Pi. ~ is your home folder. Empty: ~/.local/bin/axon, or ~/bin/axon.cmd on Windows.",
+      "default": ""
+    },
+    "piPath": {
+      "type": "string",
+      "title": "axon (old setting)",
+      "description": "Leave this empty and fill in \"axon\" instead. A path set here earlier still works while \"axon\" is empty.",
       "default": ""
     },
     "model": {
