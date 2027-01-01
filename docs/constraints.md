@@ -39,3 +39,12 @@ Claude Code's mod engine (2.1.353), axon's rpc mode and Windows, as tested. Read
 - Node can't start a `.cmd` without a shell, so baton runs `axon.cmd` under `cmd.exe /d /s /c`. `/s` strips the wrong quotes around a path with a space, so baton refuses such a path.
 - A signal ends `cmd.exe` at once, after which `taskkill /T` can't reach axon under it, so taskkill runs first. `tasklist` says whether the pid is still axon's.
 - `$.process.signal` has no groups, and `taskkill /T` misses jobs started through Git Bash. axon's shell ends those itself, or lists them in `running.json`.
+
+## Known limits
+- A follow-up while the last axon is still ending waits for that end, up to about 21 s if axon hangs. In a build with the 10 s hook budget the step is dropped: the agent fails and the follow-up must be sent again.
+- In a sparse checkout, a new file outside the chosen folders makes `git add` fail: that handoff has no snapshot, diff or revert, and the report says so.
+- A revert while another git command holds `index.lock` removes the files axon added, then fails before it restores the changed ones. Run it again once the lock is gone.
+- A stop whose diff takes long: main hears at once that the agent stopped, without baton's report; `result.md` has it once the diff is done.
+- A reload during a check frees the slot while the check runs, so a new handoff can start beside it.
+- A stop during the diff after axon asked a question leaves axon open until the next handoff starts.
+- A session closed during a check records the handoff as done.
