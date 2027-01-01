@@ -104,7 +104,7 @@ async function run(message) {
         const [pgid, orphan] = String(d).trim().split(/\s+/).map(Number)
         const winpid = process.platform === 'win32' ? orphan : null
         mkdirSync(join(harnessDir, 'jobs'), { recursive: true })
-        writeFileSync(join(harnessDir, 'jobs', 'running.json'), JSON.stringify({ pi: process.pid, platform: process.platform, jobs: [
+        writeFileSync(join(harnessDir, 'jobs', 'running.json'), JSON.stringify({ axon: process.pid, platform: process.platform, jobs: [
           { kind: 'foreground', shell: 'bash', pgid, winpid },
           { kind: 'background', shell: 'bash', n: 1, pgid: process.platform === 'win32' ? null : job.pid, winpid: process.platform === 'win32' ? job.pid : null },
         ] }))

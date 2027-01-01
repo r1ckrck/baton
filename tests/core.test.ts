@@ -228,7 +228,7 @@ describe('finding axon', () => {
 
 describe('jobs axon leaves running', () => {
   test('reads pgids and Windows pids from running.json, and nothing from a bad file', () => {
-    const doc = JSON.stringify({ pi: 9, platform: 'win32', jobs: [
+    const doc = JSON.stringify({ axon: 9, platform: 'win32', jobs: [
       { kind: 'foreground', shell: 'bash', pgid: 4100, winpid: null },
       { kind: 'background', shell: 'powershell', n: 2, pgid: null, winpid: 7700 },
       { kind: 'background', shell: 'bash', n: 3, pgid: 1, winpid: null },
