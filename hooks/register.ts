@@ -1,4 +1,4 @@
-// baton: the agent type `baton:pi`. Claude Code starts it with the Agent tool; this module answers that agent's model
+// baton: the agent type `baton:axon`. Claude Code starts it with the Agent tool; this module answers that agent's model
 // steps by running axon in rpc mode, so the handoff is a native subagent that costs no Claude usage.
 import type { Register } from 'claude-code'
 import {
@@ -74,7 +74,7 @@ type Outcome = { status: Status; why?: string }
 
 const CHECK_TIMEOUT_MS = 10 * 60_000
 const HEARTBEAT_MS = 30_000
-/** How long axon gets to exit by itself, after its input closes and again after SIGTERM: mirrors pi-kit's EXIT_GRACE_MS
+/** How long axon gets to exit by itself, after its input closes and again after SIGTERM: mirrors axon's EXIT_GRACE_MS
  * (extensions/core/line.ts), which covers leaving cortex's line and remote's shutdown. */
 const AXON_EXIT_GRACE_MS = 10_000
 const handoffs = new Map<string, Live>()
@@ -83,13 +83,13 @@ let slot: { agentId: string | null } | null = null
 const spawnCwd = new Map<string, string>()
 const SNAPSHOT_GONE = `snapshot is older than ${snapshot.KEEP_DAYS} days and gone`
 const HANDBACK_TOOL = 'SubagentHandback'
-const ROW_TOOL = 'mcp__baton__pi' as const
+const ROW_TOOL = 'mcp__baton__axon' as const
 let home = ''
 /** From the plugin's options (plugin.json userConfig); BATON_AXON overrides the path, as the tests do with a fake axon. */
 let axonPath = ''
 let axonModel = ''
 let platform = ''
-/** Git Bash, where pi-kit's shell runs on Windows: Git for Windows' own install, else a per-user one. */
+/** Git Bash, where axon's shell runs on Windows: Git for Windows' own install, else a per-user one. */
 let gitBash = ''
 let person = ''
 let rpcId = 0
@@ -169,10 +169,10 @@ async function reportWorker($: any): Promise<void> {
 const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.after(ms, () => resolve()) })
 
 /**
- * Ends an axon for certain. Its input is closed first: axon then stops, leaves cortex's line and has pi-kit stop the
- * jobs it started (PI_KIT_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. An axon
+ * Ends an axon for certain. Its input is closed first: axon then stops, leaves cortex's line and has axon stop the
+ * jobs it started (AXON_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. An axon
  * still there after the grace (for a stop, at once off Windows) gets SIGTERM, which runs the same cleanup, and SIGKILL
- * after a second grace; on Windows `taskkill /T`. Last, the job groups pi-kit still lists, for an axon that died before
+ * after a second grace; on Windows `taskkill /T`. Last, the job groups axon still lists, for an axon that died before
  * its cleanup. An axon that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
  */
 /** Runs endAxon, known by its session file until it is done. */
@@ -210,7 +210,7 @@ async function exited($: any, token: string, ms: number): Promise<boolean> {
 }
 
 /**
- * Ends the job groups pi-kit's shell still lists for an axon session, then removes the list, so a later run never acts on
+ * Ends the job groups axon's shell still lists for an axon session, then removes the list, so a later run never acts on
  * an old one: SIGTERM, then SIGKILL a second later (KILL first leaves an `npm run` server listening). On Windows through
  * Git Bash, whose groups taskkill can't see; a job with a Windows pid alone (PowerShell), or one whose Git Bash call
  * failed, by taskkill. "No such process" (exit 1) is the normal answer for a group already gone.
@@ -282,8 +282,8 @@ async function openAxon($: any, h: Live): Promise<void> {
   if (h.session) await axonEnding.get(h.session)?.catch(() => {})
   // A list left by an earlier run of this session would name groups that may since belong to something else.
   if (h.session) await $.fs.remove(runningJobsPath(h.session)).catch(() => {})
-  // PI_KIT_STOP_JOBS: pi-kit's shell stops the jobs it started when axon ends, and lists the live ones for baton.
-  const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task, PI_KIT_STOP_JOBS: '1' } })
+  // AXON_STOP_JOBS: axon's shell stops the jobs it started when axon ends, and lists the live ones for baton.
+  const opened = await $.process.open({ argv, cwd: h.cwd, env: { BATON_TASK: h.task, AXON_STOP_JOBS: '1' } })
   h.token = opened.token
   h.pid = opened.pid ?? null
   h.split = new JsonlSplitter()
@@ -707,11 +707,11 @@ export const register: Register = (on, options) => {
     axonModel = opt('model') || 'cortex/local/main'
     person = opt('person') || 'r1ckrck'
     await $.agent.register({
-      name: 'pi', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
+      name: 'axon', description: AGENT_DESCRIPTION, prompt: 'Unused: baton answers this agent without a model.',
       tools: [ROW_TOOL], background: true, omitClaudeMd: true, model: axonModel,
     })
     await $.tool.register({
-      name: 'pi',
+      name: 'axon',
       description: 'One thing axon did in a baton handoff, shown as a row of the local agent. Only baton calls it; it does nothing.',
       inputSchema: { type: 'object', properties: { text: { type: 'string', description: 'What axon did.' } }, required: ['text'] },
     })
@@ -798,7 +798,7 @@ export const register: Register = (on, options) => {
     return { turnId: e.turnId, index: e.index, answer: text, toolUses: [] } as any
   })
 
-  on('tool.call', { tool: /^mcp__baton__pi$/ }, async () => ({ result: 'ok' }))
+  on('tool.call', { tool: /^mcp__baton__axon$/ }, async () => ({ result: 'ok' }))
 
   on('tool.call', { tool: 'mcp__baton__revert' }, async ($, e: any) => {
     const task = String(e.task ?? '')

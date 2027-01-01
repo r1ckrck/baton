@@ -1,6 +1,6 @@
 // baton's pure logic: no `$`, no I/O. register.ts does the I/O.
 
-export const AGENT_TYPE = 'baton:pi'
+export const AGENT_TYPE = 'baton:axon'
 const DIFF_LIMIT = 12_000
 const CHECK_OUTPUT_LIMIT = 3_000
 
@@ -8,7 +8,7 @@ const CHECK_OUTPUT_LIMIT = 3_000
 
 const MIRROR_BODY_LIMIT = 30_000
 
-/** axon's session name, which roster-pi makes its card's name: one hall address per handoff. */
+/** axon's session name, which roster-axon makes its card's name: one hall address per handoff. */
 export const axonName = (task: string) => `baton-${task.slice(0, 8)}`
 
 /**
@@ -90,12 +90,12 @@ export function axonArgv(command: string, args: string[], platform: string): str
 
 // ---------- ending axon ----------
 
-/** Where pi-kit's shell lists the job groups still running for an axon session (PI_KIT_STOP_JOBS=1). */
+/** Where axon's shell lists the job groups still running for an axon session (AXON_STOP_JOBS=1). */
 export const runningJobsPath = (sessionFile: string) => `${sessionFile.replace(/\.jsonl$/, '')}/jobs/running.json`
 
 type LeftJob = { pgid: number | null; winpid: number | null }
 
-/** The groups in pi-kit's running.json, or none when it is missing or unreadable. */
+/** The groups in axon's running.json, or none when it is missing or unreadable. */
 export function leftJobs(json: string): LeftJob[] {
   try {
     const jobs = (JSON.parse(json).jobs ?? []) as Rec[]
@@ -110,7 +110,7 @@ export function leftJobs(json: string): LeftJob[] {
 export const ROW_PREFIX = 'local agent · '
 
 /**
- * Why a baton:pi spawn is refused, or null. `parentAgentId` is the loop the spawn happens in (absent: main); `resumeOf`
+ * Why a baton:axon spawn is refused, or null. `parentAgentId` is the loop the spawn happens in (absent: main); `resumeOf`
  * the agent a resume continues; `slot` the agent holding the one-at-a-time slot (null while one spawns, undefined free).
  */
 export function spawnRefusal(a: {

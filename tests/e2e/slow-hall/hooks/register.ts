@@ -14,7 +14,7 @@ export const register: Register = (on) => {
   on('tool.call', { tool: /^mcp__roster__list$/ }, async ($) => {
     await $.process.run(['sleep', '45'], { timeoutMs: 60_000 })
     const log = await $.fs.read(`${await $.env.get('E2E_LOG')}/fake-axon.log`)
-    return { result: [...log.matchAll(/--name (baton-\w+)/g)].map((m) => `sam/render-box/proj/${m[1]} · pi · offline`).join('\n') }
+    return { result: [...log.matchAll(/--name (baton-\w+)/g)].map((m) => `sam/render-box/proj/${m[1]} · axon · offline`).join('\n') }
   })
   on('tool.call', { tool: /^mcp__roster__send$/ }, async ($, e: any) => {
     sent.push({ kind: e.kind, body: e.body })

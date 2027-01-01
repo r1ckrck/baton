@@ -155,9 +155,9 @@ describe('hall mirror', () => {
   test('finds the handoff card\'s full address in roster\'s list, and nothing that only starts like it', () => {
     const name = axonName('a1b2c3d4e5f6')
     expect(name).toBe('baton-a1b2c3d4')
-    const list = 'sam/sam-laptop/proj/baton-a1b2c3d4ff · axon · busy\nsam/sam-laptop/proj/baton-a1b2c3d4 · pi · busy\nsam/sam-laptop/proj/main (you) · claude-code'
+    const list = 'sam/sam-laptop/proj/baton-a1b2c3d4ff · axon · busy\nsam/sam-laptop/proj/baton-a1b2c3d4 · axon · busy\nsam/sam-laptop/proj/main (you) · claude-code'
     expect(addressIn(list, name)).toBe('sam/sam-laptop/proj/baton-a1b2c3d4')
-    expect(addressIn('sam/sam-laptop/proj/other · pi', name)).toBe(null)
+    expect(addressIn('sam/sam-laptop/proj/other · axon', name)).toBe(null)
   })
   test('reads the message id roster names', () => {
     expect(messageIdOf('hall: recorded in the thread for x; shown there, never delivered. Message id m-42.')).toBe('m-42')
@@ -226,7 +226,7 @@ describe('finding axon', () => {
   })
 })
 
-describe('jobs pi-kit leaves running', () => {
+describe('jobs axon leaves running', () => {
   test('reads pgids and Windows pids from running.json, and nothing from a bad file', () => {
     const doc = JSON.stringify({ pi: 9, platform: 'win32', jobs: [
       { kind: 'foreground', shell: 'bash', pgid: 4100, winpid: null },

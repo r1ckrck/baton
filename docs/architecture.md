@@ -1,8 +1,8 @@
 # Architecture
 
-baton makes axon run a native Claude Code subagent. axon is a coding agent built on Pi, started by the command `axon`; plain Pi works in its place, without what pi-kit adds.
+baton makes axon run a native Claude Code subagent. axon is a coding agent built on Pi, started by the command `axon`; plain Pi works in its place, without what axon adds.
 
-baton registers the agent type `baton:pi`. When Claude Code's model starts one with the Agent tool, baton answers that agent's model step itself (`turn.step` without calling `next`): it runs axon in rpc mode, follows it, and hands back a report as the agent's result.
+baton registers the agent type `baton:axon`. When Claude Code's model starts one with the Agent tool, baton answers that agent's model step itself (`turn.step` without calling `next`): it runs axon in rpc mode, follows it, and hands back a report as the agent's result.
 
 `hooks/core.ts` is pure logic, `hooks/snapshot.ts` the git snapshot, diff and revert (git passed in), and `hooks/register.ts` the hooks and all I/O.
 
@@ -17,8 +17,8 @@ baton registers the agent type `baton:pi`. When Claude Code's model starts one w
 
 ## A handoff
 1. **Spawn** (`agent.spawn`). Refused from inside another agent or while another handoff runs or starts. The slot is taken before the spawn goes on, so two calls in one message can't both pass. A handoff waiting on a question is dropped as interrupted when a new one starts. One whose agent ended unseen is stopped, and the spawn goes on.
-2. **Start.** baton takes the snapshot, then opens axon in the project with `--mode rpc`, the model setting and the name `baton-<task, first 8>`, and sends the labelled brief. `BATON_TASK` tells roster-pi to offer no hall tools and take no messages. `PI_KIT_STOP_JOBS=1` has pi-kit's shell stop the jobs it started when axon ends, and list the live ones in `<session>/jobs/running.json`.
-3. **Follow.** Each axon tool call ends the step with a call to baton's no-op tool `mcp__baton__pi`, because the engine draws a step only when it ends. The next step carries on with the same run. The view so shows axon's text and one row per tool call. Compactions, retries and failed tools become notices (ctrl+o).
+2. **Start.** baton takes the snapshot, then opens axon in the project with `--mode rpc`, the model setting and the name `baton-<task, first 8>`, and sends the labelled brief. `BATON_TASK` tells roster-axon to offer no hall tools and take no messages. `AXON_STOP_JOBS=1` has axon's shell stop the jobs it started when axon ends, and list the live ones in `<session>/jobs/running.json`.
+3. **Follow.** Each axon tool call ends the step with a call to baton's no-op tool `mcp__baton__axon`, because the engine draws a step only when it ends. The next step carries on with the same run. The view so shows axon's text and one row per tool call. Compactions, retries and failed tools become notices (ctrl+o).
 4. **Settle.** baton takes axon's answer and counters and ends axon (`endAxon`). The step then takes the diff, runs the brief's checks as main's own Bash calls, so Claude Code's permission rules apply (10 minutes each; one still running then is ended), and writes the report. The handoff keeps the slot until the checks end. A stopped step can't call the engine any more, so a worker started at `session.start` makes its report.
 5. **Hand back**, through the agent's `SubagentHandback` tool where the session gives it one, else as the step's final text. A later engine turn with no new user line gets the same report, and axon doesn't run.
 

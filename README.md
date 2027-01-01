@@ -3,7 +3,7 @@
 A Claude Code mod that hands a task to axon, a coding agent built on [Pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent), as a native Claude Code subagent. Claude Code writes the brief, axon does the work on a local model, and Claude Code reviews what comes back. The handoff makes no Claude model call.
 
 To Claude Code a handoff is an ordinary background subagent:
-- it has a row in the tasks list under the prompt, `baton:pi  local agent · <task>` (arrow down, Enter to open it, Esc back);
+- it has a row in the tasks list under the prompt, `baton:axon  local agent · <task>` (arrow down, Enter to open it, Esc back);
 - `x` on the row stops it;
 - a completion notice brings its result into the conversation.
 
@@ -34,7 +34,7 @@ Set them in `/plugin` → baton → configure.
 
 ## Using it
 
-Ask Claude Code to hand something off, or let it decide: the agent type `baton:pi` is listed for it with when to use it. The brief is the Agent call's prompt:
+Ask Claude Code to hand something off, or let it decide: the agent type `baton:axon` is listed for it with when to use it. The brief is the Agent call's prompt:
 
 ```
 Goal: add a --dry-run flag to scripts/sync.sh

@@ -1,10 +1,10 @@
 // Test-only mod: plays main's model in an end-to-end session, so the session makes no model call. A typed line
-//   handoff: <brief>            calls Agent with subagent_type baton:pi ("\n" in the brief is a newline)
+//   handoff: <brief>            calls Agent with subagent_type baton:axon ("\n" in the brief is a newline)
 //   reply: <agentId> <text>     calls SendMessage to that agent
 //   revert: <task>              calls baton's revert tool
 //   twice: <brief>              calls Agent twice in one message, as a model may
 //   stop: <task>                calls TaskStop on it
-//   wrap: <brief>               starts a general-purpose agent that tries to start baton:pi itself (this mod plays it too)
+//   wrap: <brief>               starts a general-purpose agent that tries to start baton:axon itself (this mod plays it too)
 // starts the matching tool call; every other step answers "ok". Each row main receives is logged to $E2E_LOG/main.jsonl,
 // and each engine model request is logged there too, then refused.
 import type { Register } from 'claude-code'
@@ -29,7 +29,7 @@ function callFor(text: string): { name: string; input: Record<string, unknown> }
   if (m) {
     const brief = (m[1] ?? '').replace(/\\n/g, '\n')
     const title = (brief.split('\n')[0] ?? '').slice(0, 30)
-    return { name: 'Agent', input: { subagent_type: 'baton:pi', description: `e2e ${title}`, prompt: brief, run_in_background: true } }
+    return { name: 'Agent', input: { subagent_type: 'baton:axon', description: `e2e ${title}`, prompt: brief, run_in_background: true } }
   }
   m = /^wrap: ([\s\S]+)$/.exec(text)
   if (m) return { name: 'Agent', input: { subagent_type: 'general-purpose', description: 'e2e wrapper', prompt: `E2E-WRAP: ${m[1]}`, run_in_background: true } }
@@ -51,7 +51,7 @@ export const register: Register = (on) => {
 
   // While $E2E_LOG/slow-rows exists, baton's row tool takes 4 s, as auto mode's check makes it take in a real session:
   // a stop then lands between two of the agent's steps.
-  on('tool.call', { tool: /^mcp__baton__pi$/ }, async ($, e, next) => {
+  on('tool.call', { tool: /^mcp__baton__axon$/ }, async ($, e, next) => {
     if (logFile && (await $.fs.exists(logFile.replace(/main\.jsonl$/, 'slow-rows')))) await new Promise<void>((resolve) => { $.clock.after(4_000, () => resolve()) })
     return next(e)
   })
@@ -67,12 +67,12 @@ export const register: Register = (on) => {
 
   on('turn.step', async function* ($, e, next) {
     if (e.agentId) {
-      // The wrapper agent of `wrap:`: its first step calls Agent with baton:pi, its next one reports what came back.
+      // The wrapper agent of `wrap:`: its first step calls Agent with baton:axon, its next one reports what came back.
       const rows = (await $.session.messages({ agentId: e.agentId })) as any[]
       const first = String(rows.find((r) => r.role === 'user')?.text ?? '')
       if (!first.startsWith('E2E-WRAP: ')) return yield* next(e)
       if (e.index === 0) {
-        const input = { subagent_type: 'baton:pi', description: 'e2e wrapped', prompt: first.slice(10), run_in_background: true }
+        const input = { subagent_type: 'baton:axon', description: 'e2e wrapped', prompt: first.slice(10), run_in_background: true }
         yield { kind: 'tool', index: 0, id: `toolu_e2e_wrap_${Date.now()}`, name: 'Agent' }
         yield { kind: 'input', index: 0, json: JSON.stringify(input) }
         yield { kind: 'stop', stopReason: 'tool_use', usage: null }

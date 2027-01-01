@@ -1,7 +1,7 @@
 """End-to-end check of baton in a real Claude Code session, off-screen, with the fake axon. No model calls.
 Needs pexpect and pyte (a scratch venv, never global). Prints PASS/FAIL per scenario; exit code 1 on any FAIL.
 Usage: python tests/e2e/run.py [scenario ...]   (default: all fake-axon scenarios)
-       E2E_REAL=1 python tests/e2e/run.py real_edit real_live   real axon on cortex (ask pi-kit for a gap first)
+       E2E_REAL=1 python tests/e2e/run.py real_edit real_live   real axon on cortex (ask axon for a gap first)
 Roster stays off in the Claude Code session, so no check writes a mirror to hall (live data).
        E2E_LIKE_REAL=1 python tests/e2e/run.py like_real   a session set up like r1ckrck's: auto mode, roster on (mirrors reach
        hall), and main is the real model (a few small Claude turns), told to make the Agent call; the fake axon stays
@@ -277,13 +277,13 @@ def scenario_view(s):
     n = handoff(s, 'Goal: view SCENARIO:slow=8')
     s.wait_row(r'Async agent launched', 20, n)
     s.key('\x1b[B'); s.key('\x1b[B'); s.key('\r', 2)
-    s.wait_screen('Message @baton:pi', 10)
+    s.wait_screen('Message @baton:axon', 10)
     s.wait_screen('Slow run done after 8s', 40)
     time.sleep(2)
     text = s.text()
     assert text.count('Slow run done after 8s') == 1, f'axon\'s final answer shows more than once:\n{text}'
     assert 'Working on step' in text, f'axon\'s narration did not stream into the view:\n{text}'
-    assert 'baton - pi (MCP)' in text, 'no row per axon tool call'
+    assert 'baton - axon (MCP)' in text, 'no row per axon tool call'
     s.key('\x1b')
 
 
@@ -537,7 +537,7 @@ def scenario_follow_up(s):
     n = handoff(s, 'Goal: slow SCENARIO:slow=12')
     s.wait_row(r'Async agent launched', 20, n)
     s.key('\x1b[B'); s.key('\x1b[B'); s.key('\r', 2)
-    s.wait_screen('Message @baton:pi', 10)
+    s.wait_screen('Message @baton:axon', 10)
     s.type('more please SCENARIO:slow=45')
     _, blob = s.wait_row(r'Slow run done after 45s', 90, n + 2)
     print('  follow-up notes: ' + (re.search(r'Notes: [^\\]*', blob) or ['none'])[0], flush=True)
@@ -590,10 +590,10 @@ def scenario_real_live(s):
 
 def scenario_like_real(s):
     n = len(s.rows())
-    # With E2E_REAL=1 too, the real axon runs (it has a hall card, so the mirror can land): ask pi-kit for a gap first.
+    # With E2E_REAL=1 too, the real axon runs (it has a hall card, so the mirror can land): ask axon for a gap first.
     brief = ('Goal: create a file new.txt in this folder containing the single line new from fake axon. Do nothing else.' if s.real
              else 'Goal: edit SCENARIO:edit') + '\\nChecks:\\n- cat new.txt'
-    s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:pi", run_in_background true, description "e2e edit", '
+    s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:axon", run_in_background true, description "e2e edit", '
            f'prompt "{brief}". Then wait for its result and reply with only its second line.')
     _, note = s.wait_row(r'<task-notification>', 180, n)
     # Where hand-back is on, the notice only points at the report, which arrives as the agent's own message.
@@ -611,7 +611,7 @@ def scenario_like_real(s):
 def scenario_like_real_nested(s):
     n = len(s.rows())
     s.type('Start one general-purpose subagent with the Agent tool, model haiku, run_in_background false, description "e2e wrapper", '
-           'prompt "Call the Agent tool once with subagent_type baton:pi, run_in_background true, description e2e wrapped, '
+           'prompt "Call the Agent tool once with subagent_type baton:axon, run_in_background true, description e2e wrapped, '
            'prompt Goal: should not run SCENARIO:edit. Then report the tool result verbatim and stop." Then reply with what it reported.')
     _, blob = s.wait_row(r'refused: a handoff starts only from the main session', 180, n)
     print(blob[:1200], flush=True)
@@ -620,7 +620,7 @@ def scenario_like_real_nested(s):
 
 def scenario_like_real_stop(s):
     # The stop as r1ckrck's sessions make it: auto mode, a real main calling TaskStop while axon works on.
-    s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:pi", run_in_background true, description "e2e stuck", '
+    s.type('Hand this off with the Agent tool, exactly: subagent_type "baton:axon", run_in_background true, description "e2e stuck", '
            'prompt "Goal: stuck SCENARIO:stubborn". Then reply only: started.')
     pids_file = os.path.join(s.proj, 'stubborn.pids')
     end = time.time() + 120

@@ -29,13 +29,13 @@ Claude Code's mod engine (2.1.353), axon's rpc mode and Windows, as tested. Read
 
 ## axon
 - **rpc:** split stdout on LF only, because JSON strings may hold U+2028. The guard's live-command question arrives as a `confirm` titled "Goes live".
-- Don't pass `--thinking`: pi-kit sets the level per prompt.
-- **Ending axon:** pi-kit stops what axon's shell started, at axon's exit and at SIGTERM. axon needs up to pi-kit's `EXIT_GRACE_MS` for this, which `AXON_EXIT_GRACE_MS` mirrors; a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to an axon killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted axon may still be ending beside a new handoff; a follow-up on the same session waits for it.
-- At session end only `$.process.close` runs. It ends axon's tree; jobs outside that tree are pi-kit's exit handler's.
-- **Real axon shares cortex with pi-kit's scored suites.** Run real-axon checks only after pi-kit sends "gap open", keep them short, and send "done".
+- Don't pass `--thinking`: axon sets the level per prompt.
+- **Ending axon:** axon stops what axon's shell started, at axon's exit and at SIGTERM. axon needs up to axon's `EXIT_GRACE_MS` for this, which `AXON_EXIT_GRACE_MS` mirrors; a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to an axon killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted axon may still be ending beside a new handoff; a follow-up on the same session waits for it.
+- At session end only `$.process.close` runs. It ends axon's tree; jobs outside that tree are axon's exit handler's.
+- **Real axon shares cortex with axon's scored suites.** Run real-axon checks only after axon sends "gap open", keep them short, and send "done".
 
 ## Windows
 - There is no HOME; use USERPROFILE.
 - Node can't start a `.cmd` without a shell, so baton runs `axon.cmd` under `cmd.exe /d /s /c`. `/s` strips the wrong quotes around a path with a space, so baton refuses such a path.
 - A signal ends `cmd.exe` at once, after which `taskkill /T` can't reach axon under it, so taskkill runs first. `tasklist` says whether the pid is still axon's.
-- `$.process.signal` has no groups, and `taskkill /T` misses jobs started through Git Bash. pi-kit's shell ends those itself, or lists them in `running.json`.
+- `$.process.signal` has no groups, and `taskkill /T` misses jobs started through Git Bash. axon's shell ends those itself, or lists them in `running.json`.
