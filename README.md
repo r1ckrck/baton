@@ -47,7 +47,7 @@ Checks:
 ```
 
 What happens:
-1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`, and deletes its snapshots older than 14 days. It starts axon with the brief, labelled as your request. axon's words and one row per tool call (`baton - pi`) show in the agent's view as it works.
+1. baton snapshots the working tree (untracked files included, your index untouched) under `refs/baton/<task>`, and deletes its snapshots older than 14 days. It starts axon with the brief, labelled as your request. axon's words and one row per tool call (`baton - axon`) show in the agent's view as it works.
 2. When axon finishes, baton runs the `Checks:` commands as Claude Code's own Bash calls, under your permission rules. It diffs the tree against the snapshot and returns a report, labelled as data, not as a request from you:
    - axon's answer
    - the diff
@@ -66,7 +66,7 @@ What happens:
 | A line is typed in the agent's view, or Claude Code messages it, while it runs or after it finished | A follow-up prompt to the same axon session |
 | axon's guard asks to run a command that goes live | Declined: nobody is watching to approve it |
 
-Records, the full patch included, live in `~/.claude/baton/<task>/`.
+Records, the full patch included, live in `~/.claude/baton/<task>/`. A handoff's record is deleted 14 days after its last write, once it has ended.
 
 ## Limits
 - **Started from the main session only.** A handoff started from inside another subagent is refused, so no Claude agent sits between you and axon.
@@ -82,7 +82,7 @@ Records, the full patch included, live in `~/.claude/baton/<task>/`.
 | Check | Command |
 |---|---|
 | Validate | `claude plugin validate .` |
-| Unit tests | `claude plugin test .` and `node --test tests/snapshot.node.ts` |
+| Unit tests | `claude plugin test .` and `node --test tests/snapshot.node.ts tests/axon.node.ts` |
 | End to end | `python tests/e2e/run.py`: a real Claude Code session, off-screen, against a fake axon (`tests/fixtures/fake-axon.mjs`). Needs `pexpect` and `pyte`. A test-only mod plays the main model, so it makes no model call. |
 
 How it works: [`docs/architecture.md`](docs/architecture.md). Engine facts it relies on: [`docs/constraints.md`](docs/constraints.md).

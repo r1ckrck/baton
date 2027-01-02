@@ -30,7 +30,7 @@ Claude Code's mod engine (2.1.353), axon's rpc mode and Windows, as tested. Read
 ## axon
 - **rpc:** split stdout on LF only, because JSON strings may hold U+2028. The guard's live-command question arrives as a `confirm` titled "Goes live".
 - Don't pass `--thinking`: axon sets the level per prompt.
-- **Ending axon:** axon stops what axon's shell started, at axon's exit and at SIGTERM. axon needs up to axon's `EXIT_GRACE_MS` for this, which `AXON_EXIT_GRACE_MS` mirrors; a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to an axon killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted axon may still be ending beside a new handoff; a follow-up on the same session waits for it.
+- **Ending axon:** axon stops what axon's shell started, at axon's exit and at SIGTERM. axon needs up to axon's `EXIT_GRACE_MS` for this, which `AXON_EXIT_GRACE_MS` mirrors (`tests/axon.node.ts` compares them where axon is beside baton); a kill sooner leaves a dropped turn in the model server's line. Groups still in `running.json` belong to an axon killed before its cleanup, and baton ends them. A stop is reported at once, so an aborted axon may still be ending beside a new handoff; a follow-up on the same session waits for it.
 - At session end only `$.process.close` runs. It ends axon's tree; jobs outside that tree are axon's exit handler's.
 - **Real axon shares cortex with axon's scored suites.** Run real-axon checks only after axon sends "gap open", keep them short, and send "done".
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
-  checkRun, JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, repeatedReport, wrappedMessage, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
+  recordExpired, checkRun, JsonlSplitter, ROW_PREFIX, unparsedNote, leftJobs, runningJobsPath, homeFrom, axonArgv, axonCommand, addressIn, rowLabel, spawnRefusal, installedVersion, answerFor, countHarness, messageIdOf, mirrorReady, axonName, rosterTool, followUpText, repeatedReport, wrappedMessage, harnessLogPath, isBatonLabelRequest, labelBrief, noteFor,
   parseChecks, renderReport, uiAction,
 } from '../hooks/core.ts'
 import type { Report } from '../hooks/core.ts'
@@ -203,7 +203,7 @@ describe('finding axon', () => {
     expect(homeFrom({})).toBe('')
   })
   const command = (env: object, options: object, platform = 'macos', home = '/h') =>
-    axonCommand({ env, options: { axonPath: '', piPath: '', ...options }, home, platform })
+    axonCommand({ env, options: { axonPath: '', ...options }, home, platform })
   test('the command is the environment\'s, the option with ~ expanded, else the platform default', () => {
     expect(command({ BATON_AXON: '/x/fake' }, { axonPath: '~/p' })).toBe('/x/fake')
     expect(command({}, { axonPath: '~/p' })).toBe('/h/p')
@@ -212,17 +212,20 @@ describe('finding axon', () => {
     expect(command({}, {}, 'linux')).toBe('/h/.local/bin/axon')
     expect(command({}, {}, 'windows', 'C:\\Users\\r')).toBe('C:\\Users\\r\\bin\\axon.cmd')
   })
-  test('the old names BATON_PI and piPath still work; the new one of each wins', () => {
-    expect(command({ BATON_PI: '/x/old' }, { axonPath: '~/p' })).toBe('/x/old')
-    expect(command({ BATON_PI: '/x/old', BATON_AXON: '/x/new' }, {})).toBe('/x/new')
-    expect(command({}, { piPath: '~/old' })).toBe('/h/old')
-    expect(command({}, { piPath: '~/old', axonPath: '~/new' })).toBe('/h/new')
-  })
   test('a .cmd starts under cmd.exe on Windows; anything else as it is', () => {
     expect(axonArgv('C:/u/bin/axon.cmd', ['--mode', 'rpc'], 'windows')).toEqual(['cmd.exe', '/d', '/s', '/c', 'C:/u/bin/axon.cmd', '--mode', 'rpc'])
     expect(axonArgv('C:/u/bin/axon.exe', ['--mode'], 'windows')).toEqual(['C:/u/bin/axon.exe', '--mode'])
     expect(axonArgv('/h/.local/bin/axon', ['--mode'], 'macos')).toEqual(['/h/.local/bin/axon', '--mode'])
     expect(axonArgv('C:/Users/John Doe/bin/axon.cmd', ['--mode'], 'windows')).toBe(null)
+  })
+})
+
+describe('records', () => {
+  test('a record goes once its handoff ended and its last write is over 14 days old, never while running or asking', () => {
+    const day = 24 * 60 * 60_000, now = 100 * day
+    for (const status of ['done', 'stopped', 'interrupted'] as const) expect(recordExpired(status, now - 15 * day, now, 14)).toBe(true)
+    expect(recordExpired('done', now - 13 * day, now, 14)).toBe(false)
+    for (const status of ['running', 'question', undefined] as const) expect(recordExpired(status, now - 99 * day, now, 14)).toBe(false)
   })
 })
 

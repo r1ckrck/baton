@@ -62,19 +62,21 @@ export const mirrorBody = (text: string) => (text.length <= MIRROR_BODY_LIMIT ? 
 
 // ---------- finding axon ----------
 
+/** How long axon gets to exit by itself, after its input closes and again after SIGTERM: mirrors axon's EXIT_GRACE_MS
+ * (extensions/core/line.ts), which covers leaving cortex's line and remote's shutdown. A test compares the two. */
+export const AXON_EXIT_GRACE_MS = 10_000
+
 /** The home folder: HOME, or on Windows, which sets none, USERPROFILE. */
 export const homeFrom = (env: { HOME?: string; USERPROFILE?: string }) => env.HOME || env.USERPROFILE || ''
 
 /**
  * The command that starts axon: the environment, the option (~ is home), else `axon` where this platform has it.
- * BATON_PI and piPath are the older names of BATON_AXON and axonPath, and count when the new one is empty.
  */
 export function axonCommand(a: {
-  env: { BATON_AXON?: string; BATON_PI?: string }; options: { axonPath: string; piPath: string }; home: string; platform: string
+  env: { BATON_AXON?: string }; options: { axonPath: string }; home: string; platform: string
 }): string {
-  const env = a.env.BATON_AXON || a.env.BATON_PI
-  if (env) return env
-  const option = a.options.axonPath || a.options.piPath
+  if (a.env.BATON_AXON) return a.env.BATON_AXON
+  const option = a.options.axonPath
   if (option) return option.replace(/^~(?=[/\\]|$)/, a.home)
   return a.platform === 'windows' ? `${a.home}\\bin\\axon.cmd` : `${a.home}/.local/bin/axon`
 }
@@ -195,12 +197,12 @@ export function repeatedReport(report: string, text: string): string {
 
 // ---------- axon's rpc stream ----------
 
-/** Splits axon's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
 /** The report's note on lines from axon that weren't JSON: dropped, so rows or results may be missing. */
 export function unparsedNote(count: number, first: string): string {
   return `dropped ${count} line${count > 1 ? 's' : ''} from axon that ${count > 1 ? 'weren\'t' : 'wasn\'t'} JSON, so its rows or results may be missing (first: ${JSON.stringify(first.slice(0, 120))})`
 }
 
+/** Splits axon's stdout into records on LF only: JSON strings may hold U+2028, which a line reader would split on. */
 export class JsonlSplitter {
   private buf = ''
   feed(text: string): unknown[] {
@@ -294,6 +296,10 @@ export function isBatonLabelRequest(body: string, batonTexts: ReadonlySet<string
 // ---------- the result ----------
 
 export type Status = 'done' | 'stopped' | 'interrupted' | 'question'
+
+/** Whether a record may go: its handoff ended, not running or waiting on a question, and it was last written over keepDays ago. */
+export const recordExpired = (status: Status | 'running' | undefined, lastWriteMs: number, now: number, keepDays: number) =>
+  (status === 'done' || status === 'stopped' || status === 'interrupted') && lastWriteMs < now - keepDays * 24 * 60 * 60_000
 
 export type CheckRun = { cmd: string; exitCode: number | null; output: string }
 

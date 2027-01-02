@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import {
   AGENT_TYPE, FIRE_AND_FORGET, JsonlSplitter, addressIn, answerFor, countHarness, followUpText, repeatedReport, wrappedMessage, harnessLogPath,
   checkRun, unparsedNote, homeFrom, leftJobs, runningJobsPath, installedVersion, axonArgv, axonCommand, isBatonLabelRequest, labelBrief, rowLabel, spawnRefusal, messageIdOf, mirrorBody, mirrorReady, noteFor, parseChecks, axonName,
-  renderReport, rosterTool, uiAction,
+  AXON_EXIT_GRACE_MS, recordExpired, renderReport, rosterTool, uiAction,
 } from './core.ts'
 import type { CheckRun, Report, Status } from './core.ts'
 import * as snapshot from './snapshot.ts'
@@ -74,9 +74,6 @@ type Outcome = { status: Status; why?: string }
 
 const CHECK_TIMEOUT_MS = 10 * 60_000
 const HEARTBEAT_MS = 30_000
-/** How long axon gets to exit by itself, after its input closes and again after SIGTERM: mirrors axon's EXIT_GRACE_MS
- * (extensions/core/line.ts), which covers leaving cortex's line and remote's shutdown. */
-const AXON_EXIT_GRACE_MS = 10_000
 const handoffs = new Map<string, Live>()
 /** The handoff the one-at-a-time rule holds the slot for, from its spawn until its turn ends; agentId null while it spawns. */
 let slot: { agentId: string | null } | null = null
@@ -109,6 +106,18 @@ async function save($: any, h: Live): Promise<void> {
 async function load($: any, task: string): Promise<Saved | null> {
   if (!/^[\w-]+$/.test(task)) return null
   try { return JSON.parse(await $.fs.read(`${taskDir(task)}/state.json`)) as Saved } catch { return null }
+}
+
+/** Deletes the records of handoffs that ended over KEEP_DAYS ago, as dropOld does their snapshots. */
+async function dropOldRecords($: any, now = Date.now()): Promise<void> {
+  for (const dir of await $.fs.list(recordsDir())) {
+    if (dir.kind !== 'dir' || handoffs.has(dir.name)) continue
+    const files: { name: string; mtimeMs: number }[] = await $.fs.list(taskDir(dir.name))
+    const saved = await load($, dir.name)
+    if (!recordExpired(saved?.status, Math.max(...files.map((f) => f.mtimeMs)), now, snapshot.KEEP_DAYS)) continue
+    for (const f of files) await $.fs.remove(`${taskDir(dir.name)}/${f.name}`)
+    await $.fs.remove(taskDir(dir.name))
+  }
 }
 
 function gitIo($: any, cwd: string): snapshot.Io {
@@ -168,13 +177,6 @@ async function reportWorker($: any): Promise<void> {
 
 const wait = ($: any, ms: number) => new Promise<void>((resolve) => { $.clock.after(ms, () => resolve()) })
 
-/**
- * Ends an axon for certain. Its input is closed first: axon then stops, leaves cortex's line and has axon stop the
- * jobs it started (AXON_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. An axon
- * still there after the grace (for a stop, at once off Windows) gets SIGTERM, which runs the same cleanup, and SIGKILL
- * after a second grace; on Windows `taskkill /T`. Last, the job groups axon still lists, for an axon that died before
- * its cleanup. An axon that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
- */
 /** Runs endAxon, known by its session file until it is done. */
 async function endAxonOnce($: any, end: AxonEnd): Promise<void> {
   const ending = endAxon($, end)
@@ -183,6 +185,13 @@ async function endAxonOnce($: any, end: AxonEnd): Promise<void> {
   await ending.finally(() => { if (axonEnding.get(end.session!) === ending) axonEnding.delete(end.session!) })
 }
 
+/**
+ * Ends an axon for certain. Its input is closed first: axon then stops, leaves cortex's line and has axon stop the
+ * jobs it started (AXON_STOP_JOBS). On Windows that is the only way its cleanup runs, since a signal ends it at once. An axon
+ * still there after the grace (for a stop, at once off Windows) gets SIGTERM, which runs the same cleanup, and SIGKILL
+ * after a second grace; on Windows `taskkill /T`. Last, the job groups axon still lists, for an axon that died before
+ * its cleanup. An axon that exited by itself is not signalled by pid, so no pid it once had is hit after reuse.
+ */
 async function endAxon($: any, end: AxonEnd): Promise<void> {
   const { token, pid, session } = end
   const windows = platform === 'windows'
@@ -591,6 +600,7 @@ async function* turn($: any, agentId: string, description: string, cwd: string, 
   await save($, h)
   if (signal.aborted) return finish($, h, signal, { status: 'stopped' })
   if (h.snap && !h.briefSent) await snapshot.dropOld(gitIo($, h.cwd)).catch((err: unknown) => { h.notes.push(`old snapshots not deleted: ${String(err).slice(0, 200)}`) })
+  if (!h.briefSent) await dropOldRecords($).catch((err: unknown) => { h.notes.push(`old records not deleted: ${String(err).slice(0, 200)}`) })
 
   if (h.question && h.token) {
     const reply = followUpText(lastUser)
@@ -701,8 +711,8 @@ export const register: Register = (on, options) => {
       gitBash = (await $.fs.exists(machine).catch(() => false)) || !local ? machine : `${local}\\Programs\\Git\\bin\\bash.exe`
     }
     axonPath = axonCommand({
-      env: { BATON_AXON: (await $.env.get('BATON_AXON')) ?? undefined, BATON_PI: (await $.env.get('BATON_PI')) ?? undefined },
-      options: { axonPath: opt('axonPath'), piPath: opt('piPath') }, home, platform,
+      env: { BATON_AXON: (await $.env.get('BATON_AXON')) ?? undefined },
+      options: { axonPath: opt('axonPath') }, home, platform,
     })
     axonModel = opt('model') || 'cortex/local/main'
     person = opt('person') || 'r1ckrck'

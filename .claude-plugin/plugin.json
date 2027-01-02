@@ -1,6 +1,6 @@
 {
   "name": "baton",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Claude Code hands a task to axon, a local coding agent built on Pi, as a native subagent, and gets back its answer, diff and checks as data.",
   "author": { "name": "r1ckrck" },
   "license": "GPL-3.0-only",
@@ -9,12 +9,6 @@
       "type": "string",
       "title": "axon",
       "description": "The axon command baton runs in rpc mode, or the path of plain Pi. ~ is your home folder. Empty: ~/.local/bin/axon, or ~/bin/axon.cmd on Windows.",
-      "default": ""
-    },
-    "piPath": {
-      "type": "string",
-      "title": "axon (old setting)",
-      "description": "Leave this empty and fill in \"axon\" instead. A path set here earlier still works while \"axon\" is empty.",
       "default": ""
     },
     "model": {

@@ -42,6 +42,6 @@ A message to the agent while axon runs, typed in its view or sent by main, reach
 ## Where data lives
 | Data | Place |
 |---|---|
-| Records | `~/.claude/baton/<task>/`: `brief.md`, `state.json` (what survives a reload), `result.md`, `diff.patch` (the report's diff is cut at 12,000 characters), `mirror.txt`. The task id is the agent id. |
+| Records | `~/.claude/baton/<task>/`: `brief.md`, `state.json` (what survives a reload), `result.md`, `diff.patch` (the report's diff is cut at 12,000 characters), `mirror.txt`. The task id is the agent id. The first handoff after 14 days deletes the record of an ended handoff last written before then. |
 | axon's session and harness log | axon's own session folder; the report gives the path |
 | hall's copy | Once the report is handed over, from the worker: the brief (once, kind `handoff`) and the report (kind `result`, in its thread), sent to the axon card's address with roster's `mirror: true`: stored, never delivered. Skipped without roster 0.4.8 or when the card isn't listed; `mirror.txt` says why. |
